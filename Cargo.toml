@@ -5,12 +5,24 @@ edition = "2024"
 
 [dependencies]
 axum = { version = "0.8.9", features = ["http1", "json", "tokio", "query"] }
+bytes = "1.12.1"
+http-body-util = "0.1.5"
+hyper = { version = "1.11.1", default-features = false, features = [
+  "client",
+  "http1",
+] }
+hyper-util = { version = "0.1.20", default-features = false, features = [
+  "client-legacy",
+  "http1",
+  "tokio",
+] }
 clap = { version = "4.6.6", default-features = false, features = [
   "derive",
   "std",
 ] }
 libc = "0.2.189"
-serde = { version = "1" }
+percent-encoding = "2"
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1" }
 thiserror = "2.0.20"
 tokio = { version = "1.53.1", default-features = false, features = [
@@ -19,4 +31,5 @@ tokio = { version = "1.53.1", default-features = false, features = [
 ] }
 tokio-util = "0.7.19"
 tokio-stream = "0.1.19"
+tower-service = "0.3"
 tracing = "0.1.44"
