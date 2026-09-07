@@ -1,5 +1,7 @@
-use clap::{Parser, Subcommand};
 use std::path::PathBuf;
+
+use clap::{Parser, Subcommand};
+use init::api::service::ServiceName;
 
 #[derive(Parser)]
 pub struct Cli {
@@ -14,7 +16,7 @@ pub struct Cli {
 pub enum Command {
     Start {
         #[arg(long)]
-        name: String,
+        name: ServiceName,
 
         #[arg(trailing_var_arg = true, index = 1, required = true, num_args = 1.., value_hint = clap::ValueHint::CommandWithArguments)]
         command: Vec<String>,

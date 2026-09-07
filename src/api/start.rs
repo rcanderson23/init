@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-use crate::api::service::ServiceSpec;
+use crate::api::service::{ServiceName, ServiceSpec};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StartRequest {
-    pub name: String,
+    pub name: ServiceName,
     pub spec: ServiceSpec,
 }

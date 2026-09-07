@@ -1,22 +1,22 @@
-use std::io::ErrorKind;
-use std::path::Path;
+use std::{io::ErrorKind, path::Path};
 
-use axum::extract::State;
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
-use axum::routing::post;
-use axum::{Json, Router};
-use serde::Serialize;
-use serde_json::json;
+use axum::{Json, Router, extract::State as AxumState, routing::post};
 use tokio::net::UnixListener;
 use tracing::info;
 
-use crate::api::start::StartRequest;
-use crate::api::status::Status;
+use crate::{
+    api::{service::Status, start::StartRequest},
+    server::error::ApiError,
+    services::manager::ManagerHandle,
+};
 
+mod error;
 mod state;
 
-pub async fn serve(socket_path: impl AsRef<Path>) -> crate::Result<()> {
+pub async fn serve(
+    socket_path: impl AsRef<Path>,
+    manager_handle: ManagerHandle,
+) -> crate::Result<()> {
     if let Err(e) = std::fs::remove_file(&socket_path)
         && e.kind() != ErrorKind::NotFound
     {
@@ -37,35 +37,24 @@ pub async fn serve(socket_path: impl AsRef<Path>) -> crate::Result<()> {
 
     let router = Router::new()
         .route("/service/start", post(start))
-        .with_state(state::State {});
+        .with_state(state::State { manager_handle });
     info!("listening on {}", socket_path.as_ref().display());
     axum::serve(listener, router).await.unwrap();
 
     Ok(())
 }
 
-#[derive(Debug, Serialize)]
-enum ApiError {
-    InvalidSpec,
-}
-
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
-        let (code, message) = match self {
-            ApiError::InvalidSpec => (StatusCode::BAD_REQUEST, "service spec supplied is invalid"),
-        };
-        (code, Json(json!({ "error": message}))).into_response()
-    }
-}
-
 async fn start(
-    State(state): State<state::State>,
+    AxumState(mut state): AxumState<state::State>,
     Json(req): Json<StartRequest>,
 ) -> Result<Json<Status>, ApiError> {
     info!("starting service {}", req.name);
 
-    Ok(Json(Status {
-        pid: Some(3),
-        state: crate::api::status::State::Starting,
-    }))
+    let status = state
+        .manager_handle
+        .start(req.name, req.spec)
+        .await
+        .map_err(|e| error::ApiError::StartFailure(e.to_string()))?;
+
+    Ok(Json(status))
 }

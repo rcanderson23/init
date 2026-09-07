@@ -28,8 +28,12 @@ thiserror = "2.0.20"
 tokio = { version = "1.53.1", default-features = false, features = [
   "rt",
   "net",
+  "macros",
+  "signal",
+  "sync",
 ] }
 tokio-util = "0.7.19"
 tokio-stream = "0.1.19"
 tower-service = "0.3"
 tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

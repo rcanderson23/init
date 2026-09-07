@@ -1,7 +1,67 @@
+use std::fmt::Display;
+use std::str::FromStr;
+
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+#[derive(Clone, Debug, Hash, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ServiceName(String);
+
+impl Display for ServiceName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0, f)
+    }
+}
+
+#[derive(Debug, Error)]
+#[error(
+    "service name must be 1-64 ASCII characters starting with letter or number \
+        and contain only letters, numbers, '-' or '_'"
+)]
+pub struct InvalidServiceName;
+impl FromStr for ServiceName {
+    type Err = InvalidServiceName;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        if s.is_empty() || s.len() > 64 {
+            return Err(InvalidServiceName);
+        }
+
+        if !s.as_bytes()[0].is_ascii_alphanumeric() {
+            return Err(InvalidServiceName);
+        }
+
+        if !s
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        {
+            return Err(InvalidServiceName);
+        }
+        Ok(Self(s.to_owned()))
+    }
+}
+
+impl ServiceName {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ServiceSpec {
     pub command: String,
     pub args: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Status {
+    pub pid: Option<u32>,
+    pub state: State,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum State {
+    Running,
+    Stopped,
+    Terminated,
 }

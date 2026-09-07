@@ -14,12 +14,11 @@ use hyper_util::{
     client::legacy::Client as HttpClient,
     rt::{TokioExecutor, TokioIo},
 };
-use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use thiserror::Error;
 use tokio::net::UnixStream;
 use tower_service::Service;
 
-use crate::api::{start::StartRequest, status::Status};
+use crate::api::{service::Status, start::StartRequest};
 
 #[derive(Clone, Debug)]
 pub struct Client {
