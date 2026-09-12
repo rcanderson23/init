@@ -18,7 +18,10 @@ use thiserror::Error;
 use tokio::net::UnixStream;
 use tower_service::Service;
 
-use crate::api::{service::Status, start::StartRequest};
+use crate::api::{
+    service::{ServiceName, Status},
+    start::StartRequest,
+};
 
 #[derive(Clone, Debug)]
 pub struct Client {
@@ -39,12 +42,29 @@ impl Client {
         Ok(Self { inner })
     }
 
-    /// Creates and starts a service using the server's start endpoint.
+    /// Creates and starts a service.
     pub async fn create_service(&self, service: &StartRequest) -> Result<Status, Error> {
         let request = Request::post("http://localhost/service/start")
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
             .body(Full::new(Bytes::from(serde_json::to_vec(service)?)))?;
+        let response = self.inner.request(request).await?;
+        let status = response.status();
+        let body = response.into_body().collect().await?.to_bytes();
+        if !status.is_success() {
+            return Err(Error::Api {
+                status,
+                body: String::from_utf8_lossy(&body).into_owned(),
+            });
+        }
+        Ok(serde_json::from_slice(&body)?)
+    }
+    /// Gets a service's status
+    pub async fn get_service(&self, name: ServiceName) -> Result<Status, Error> {
+        let request = Request::get(format!("http://localhost/service/{name}/status"))
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
+            .body(Full::new(Bytes::default()))?;
         let response = self.inner.request(request).await?;
         let status = response.status();
         let body = response.into_body().collect().await?.to_bytes();

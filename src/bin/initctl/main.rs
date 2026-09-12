@@ -8,9 +8,9 @@ mod cli;
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let cli = cli::Cli::parse();
+    let client = init::client::Client::new(cli.socket_path).await?;
     match cli.command {
         cli::Command::Start { name, command } => {
-            let client = init::client::Client::new(cli.socket_path).await?;
             let mut args = command;
             let command = args.remove(0);
 
@@ -20,6 +20,10 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             };
 
             let resp = client.create_service(&service).await?;
+            println!("{:?}", resp);
+        }
+        cli::Command::Get { name } => {
+            let resp = client.get_service(name).await?;
             println!("{:?}", resp);
         }
     }

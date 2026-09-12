@@ -21,4 +21,8 @@ pub enum Command {
         #[arg(trailing_var_arg = true, index = 1, required = true, num_args = 1.., value_hint = clap::ValueHint::CommandWithArguments)]
         command: Vec<String>,
     },
+    Get {
+        #[arg(long)]
+        name: ServiceName,
+    },
 }

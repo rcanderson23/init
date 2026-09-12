@@ -1,7 +1,7 @@
 use std::{collections::HashMap, pin::pin};
 
 use tokio::signal::unix::SignalKind;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::Result;
 use crate::api::service::{self, ServiceName, Status, Termination};
@@ -76,8 +76,16 @@ impl Manager {
                     Err(e) => reply.send(Err(e.into())),
                 };
                 if result.is_err() {
-                    error!("failed to send reply, receiver closed");
-                    return Err(Error::ChannelClosed);
+                    debug!("failed to send start reply, requester dropped reply receiver");
+                }
+            }
+            Events::GetService { name, reply } => {
+                let result = match self.services.get(&name) {
+                    Some(s) => Ok(Some(s.clone())),
+                    None => Ok(None),
+                };
+                if reply.send(result).is_err() {
+                    debug!("failed to send get reply, requester dropped reply receiver");
                 }
             }
         }
@@ -155,6 +163,15 @@ impl ManagerHandle {
                 args: spec.args,
                 reply: tx,
             })
+            .await?;
+
+        rx.await?
+    }
+    pub async fn get(&mut self, name: ServiceName) -> Result<Option<Status>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+
+        self.events_tx
+            .send(Events::GetService { name, reply: tx })
             .await?;
 
         rx.await?

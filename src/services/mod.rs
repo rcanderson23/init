@@ -11,4 +11,8 @@ pub enum Events {
         args: Vec<String>,
         reply: tokio::sync::oneshot::Sender<Result<api::service::Status, Error>>,
     },
+    GetService {
+        name: api::service::ServiceName,
+        reply: tokio::sync::oneshot::Sender<Result<Option<api::service::Status>, Error>>,
+    },
 }

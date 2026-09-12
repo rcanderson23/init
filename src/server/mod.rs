@@ -1,11 +1,18 @@
 use std::{io::ErrorKind, path::Path};
 
-use axum::{Json, Router, extract::State as AxumState, routing::post};
+use axum::{
+    Json, Router,
+    extract::{Path as AxumPath, State as AxumState},
+    routing::{get, post},
+};
 use tokio::net::UnixListener;
 use tracing::info;
 
 use crate::{
-    api::{service::Status, start::StartRequest},
+    api::{
+        service::{ServiceName, Status},
+        start::StartRequest,
+    },
     server::error::ApiError,
     services::manager::ManagerHandle,
 };
@@ -37,6 +44,7 @@ pub async fn serve(
 
     let router = Router::new()
         .route("/service/start", post(start))
+        .route("/service/{name}/status", get(get_service))
         .with_state(state::State { manager_handle });
     info!("listening on {}", socket_path.as_ref().display());
     axum::serve(listener, router).await.unwrap();
@@ -55,6 +63,24 @@ async fn start(
         .start(req.name, req.spec)
         .await
         .map_err(|e| error::ApiError::StartFailure(e.to_string()))?;
+
+    Ok(Json(status))
+}
+
+async fn get_service(
+    AxumPath(name): AxumPath<ServiceName>,
+    AxumState(mut state): AxumState<state::State>,
+) -> Result<Json<Status>, ApiError> {
+    info!("getting service {name}");
+
+    let Some(status) = state
+        .manager_handle
+        .get(name.clone())
+        .await
+        .map_err(|_| error::ApiError::Internal)?
+    else {
+        return Err(ApiError::NotFound(name));
+    };
 
     Ok(Json(status))
 }
