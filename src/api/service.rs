@@ -60,6 +60,11 @@ impl ServiceName {
 pub struct ServiceSpec {
     pub command: String,
     pub args: Vec<String>,
+
+    /// Amount of time before process has to terminate gracefully before being sent a SIGKILL.
+    /// Measured in seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub graceful_termination_period: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -72,6 +77,7 @@ pub struct Status {
 pub enum State {
     Running,
     Stopped,
+    Terminating,
     Terminated(Termination),
 }
 

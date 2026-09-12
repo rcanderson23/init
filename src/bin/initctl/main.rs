@@ -10,13 +10,21 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let cli = cli::Cli::parse();
     let client = init::client::Client::new(cli.socket_path).await?;
     match cli.command {
-        cli::Command::Start { name, command } => {
+        cli::Command::Start {
+            name,
+            command,
+            graceful_termination_period,
+        } => {
             let mut args = command;
             let command = args.remove(0);
 
             let service = init::api::start::StartRequest {
                 name,
-                spec: ServiceSpec { command, args },
+                spec: ServiceSpec {
+                    command,
+                    args,
+                    graceful_termination_period,
+                },
             };
 
             let resp = client.create_service(&service).await?;
@@ -24,6 +32,10 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         }
         cli::Command::Get { name } => {
             let resp = client.get_service(name).await?;
+            println!("{:?}", resp);
+        }
+        cli::Command::Stop { name } => {
+            let resp = client.stop_service(name).await?;
             println!("{:?}", resp);
         }
     }

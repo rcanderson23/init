@@ -1,3 +1,4 @@
+use std::os::unix::process::CommandExt;
 use std::{collections::HashMap, pin::pin};
 
 use tokio::signal::unix::{Signal, SignalKind};
@@ -63,6 +64,12 @@ impl Manager {
                     return Ok(());
                 }
                 let mut cmd = std::process::Command::new(spec.command);
+
+                // kill relies on this being set to target the process group and not just the parent
+                // PID
+                // TODO: cgroupsv2 is the better solution here for killing the process groups as the
+                // group may outlive the parent
+                cmd.process_group(0);
                 cmd.args(spec.args)
                     .stdout(std::process::Stdio::inherit())
                     .stderr(std::process::Stdio::inherit());
@@ -88,6 +95,40 @@ impl Manager {
                 };
                 if reply.send(result).is_err() {
                     debug!("failed to send get reply, requester dropped reply receiver");
+                }
+            }
+            ManagerCommands::StopService { name, reply } => {
+                let outcome = match self.services.get_mut(&name) {
+                    Some(status) => match status.pid {
+                        Some(pid) => match kill(pid, KillSignal::Kill) {
+                            Ok(KillResult::Killed) => {
+                                status.state = service::State::Terminating;
+                                StopOutcome::Reply(Ok(Some(status.clone())))
+                            }
+                            Ok(KillResult::Gone) => StopOutcome::ReapThenReply,
+                            Err(e) => StopOutcome::Reply(Err(e)),
+                        },
+                        None => {
+                            if matches!(status.state, service::State::Terminated(_)) {
+                                StopOutcome::Reply(Ok(Some(status.clone())))
+                            } else {
+                                StopOutcome::Reply(Err(Error::ServiceTerminated))
+                            }
+                        }
+                    },
+                    None => StopOutcome::Reply(Ok(None)),
+                };
+
+                let result = match outcome {
+                    StopOutcome::Reply(result) => result,
+                    StopOutcome::ReapThenReply => match self.reap_all() {
+                        Ok(()) => Ok(self.services.get(&name).cloned()),
+                        Err(e) => Err(e),
+                    },
+                };
+
+                if reply.send(result).is_err() {
+                    debug!("failed to send stop reply, requester dropped reply receiver");
                 }
             }
         }
@@ -140,7 +181,7 @@ impl Manager {
 
 fn enable_subreaper() -> Result<()> {
     if matches!(
-        // SAFETY: prctl takes uint arguments
+        // SAFETY: prctl takes ulong arguments
         unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1 as libc::c_ulong) },
         -1
     ) {
@@ -155,7 +196,7 @@ pub struct ManagerHandle {
 }
 
 impl ManagerHandle {
-    pub async fn start(&mut self, name: ServiceName, spec: ServiceSpec) -> Result<Status> {
+    pub async fn start(&self, name: ServiceName, spec: ServiceSpec) -> Result<Status> {
         let (tx, rx) = tokio::sync::oneshot::channel();
 
         self.events_tx
@@ -168,7 +209,7 @@ impl ManagerHandle {
 
         rx.await?
     }
-    pub async fn get(&mut self, name: ServiceName) -> Result<Option<Status>> {
+    pub async fn get(&self, name: ServiceName) -> Result<Option<Status>> {
         let (tx, rx) = tokio::sync::oneshot::channel();
 
         self.events_tx
@@ -177,4 +218,47 @@ impl ManagerHandle {
 
         rx.await?
     }
+    pub async fn stop(&self, name: ServiceName) -> Result<Option<Status>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+
+        self.events_tx
+            .send(ManagerCommands::StopService { name, reply: tx })
+            .await?;
+
+        rx.await?
+    }
+}
+
+enum KillSignal {
+    Term,
+    Kill,
+}
+
+enum KillResult {
+    Killed,
+    Gone,
+}
+
+enum StopOutcome {
+    Reply(Result<Option<Status>>),
+    ReapThenReply,
+}
+
+fn kill(pid: u32, signal: KillSignal) -> Result<KillResult> {
+    let kill = match signal {
+        KillSignal::Term => libc::SIGTERM,
+        KillSignal::Kill => libc::SIGKILL,
+    };
+    let pid = libc::pid_t::try_from(pid).map_err(|_| Error::InvalidPid(pid))?;
+    // SAFETY: A valid pid and kill signal are passed. We rely on the process group
+    // being the pid of the process we spawn. Negative pid value targets the process group.
+    let ret = unsafe { libc::kill(-pid, kill) };
+    if ret == -1 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ESRCH) {
+            return Ok(KillResult::Gone);
+        }
+        return Err(err.into());
+    }
+    Ok(KillResult::Killed)
 }

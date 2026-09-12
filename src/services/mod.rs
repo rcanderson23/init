@@ -14,4 +14,8 @@ pub enum ManagerCommands {
         name: api::service::ServiceName,
         reply: tokio::sync::oneshot::Sender<Result<Option<api::service::Status>, Error>>,
     },
+    StopService {
+        name: api::service::ServiceName,
+        reply: tokio::sync::oneshot::Sender<Result<Option<api::service::Status>, Error>>,
+    },
 }

@@ -12,6 +12,12 @@ pub enum Error {
 
     #[error("service {0} already exists")]
     Exists(ServiceName),
+
+    #[error("service is already terminated")]
+    ServiceTerminated,
+
+    #[error("invalid pid conversion: {0}")]
+    InvalidPid(u32),
 }
 
 impl<T> From<tokio::sync::mpsc::error::SendError<T>> for Error {

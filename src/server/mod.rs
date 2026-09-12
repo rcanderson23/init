@@ -45,6 +45,7 @@ pub async fn serve(
     let router = Router::new()
         .route("/service/start", post(start))
         .route("/service/{name}/status", get(get_service))
+        .route("/service/{name}/stop", post(stop_service))
         .with_state(state::State { manager_handle });
     info!("listening on {}", socket_path.as_ref().display());
     axum::serve(listener, router).await.unwrap();
@@ -53,7 +54,7 @@ pub async fn serve(
 }
 
 async fn start(
-    AxumState(mut state): AxumState<state::State>,
+    AxumState(state): AxumState<state::State>,
     Json(req): Json<StartRequest>,
 ) -> Result<Json<Status>, ApiError> {
     info!("starting service {}", req.name);
@@ -69,13 +70,31 @@ async fn start(
 
 async fn get_service(
     AxumPath(name): AxumPath<ServiceName>,
-    AxumState(mut state): AxumState<state::State>,
+    AxumState(state): AxumState<state::State>,
 ) -> Result<Json<Status>, ApiError> {
     info!("getting service {name}");
 
     let Some(status) = state
         .manager_handle
         .get(name.clone())
+        .await
+        .map_err(|_| error::ApiError::Internal)?
+    else {
+        return Err(ApiError::NotFound(name));
+    };
+
+    Ok(Json(status))
+}
+
+async fn stop_service(
+    AxumPath(name): AxumPath<ServiceName>,
+    AxumState(state): AxumState<state::State>,
+) -> Result<Json<Status>, ApiError> {
+    info!("stopping service {name}");
+
+    let Some(status) = state
+        .manager_handle
+        .stop(name.clone())
         .await
         .map_err(|_| error::ApiError::Internal)?
     else {

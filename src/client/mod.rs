@@ -59,9 +59,28 @@ impl Client {
         }
         Ok(serde_json::from_slice(&body)?)
     }
+
     /// Gets a service's status
     pub async fn get_service(&self, name: ServiceName) -> Result<Status, Error> {
         let request = Request::get(format!("http://localhost/service/{name}/status"))
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
+            .body(Full::new(Bytes::default()))?;
+        let response = self.inner.request(request).await?;
+        let status = response.status();
+        let body = response.into_body().collect().await?.to_bytes();
+        if !status.is_success() {
+            return Err(Error::Api {
+                status,
+                body: String::from_utf8_lossy(&body).into_owned(),
+            });
+        }
+        Ok(serde_json::from_slice(&body)?)
+    }
+
+    /// Stop a service
+    pub async fn stop_service(&self, name: ServiceName) -> Result<Status, Error> {
+        let request = Request::post(format!("http://localhost/service/{name}/stop"))
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
             .body(Full::new(Bytes::default()))?;
