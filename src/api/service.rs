@@ -63,5 +63,11 @@ pub struct Status {
 pub enum State {
     Running,
     Stopped,
-    Terminated,
+    Terminated(Termination),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Termination {
+    Exited { exit_code: i32 },
+    Signaled { signal: i32 },
 }

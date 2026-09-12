@@ -1,9 +1,10 @@
 use std::{collections::HashMap, pin::pin};
 
 use tokio::signal::unix::SignalKind;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
-use crate::api::service::{self, ServiceName, Status};
+use crate::Result;
+use crate::api::service::{self, ServiceName, Status, Termination};
 use crate::{api::service::ServiceSpec, error::Error, services::Events};
 
 #[derive(Debug)]
@@ -13,7 +14,11 @@ pub struct Manager {
 }
 
 impl Manager {
-    pub fn start() -> Result<ManagerHandle, Error> {
+    pub fn start() -> Result<ManagerHandle> {
+        if let Err(e) = enable_subreaper() {
+            warn!(%e, "failed to enable subreaper");
+        }
+
         let (events_tx, events_rx) = tokio::sync::mpsc::channel(32);
         tokio::spawn(
             Self {
@@ -25,7 +30,7 @@ impl Manager {
         Ok(ManagerHandle { events_tx })
     }
 
-    pub async fn run(mut self) -> Result<(), Error> {
+    pub async fn run(mut self) -> Result<()> {
         let mut sigchld = pin!(tokio::signal::unix::signal(SignalKind::child())?);
         loop {
             tokio::select! {
@@ -37,14 +42,17 @@ impl Manager {
                 }
 
                 _ = sigchld.recv() => {
-                        self.reap_all()
+                        info!("recieved SIGCHLD; reaping all");
+                        if let Err(e) = self.reap_all() {
+                            error!(%e, "error encountered reaping children");
+                        }
                 }
             }
         }
         Ok(())
     }
 
-    fn handle_event(&mut self, event: Events) -> Result<(), Error> {
+    fn handle_event(&mut self, event: Events) -> Result<()> {
         match event {
             Events::StartService {
                 name,
@@ -76,9 +84,59 @@ impl Manager {
         Ok(())
     }
 
-    fn reap_all(&self) {
-        info!("recieved SIGCHLD");
+    // Reaps until no exited children remain
+    fn reap_all(&mut self) -> Result<()> {
+        loop {
+            let mut status = 0;
+
+            // SAFETY: status is valid reference to i32
+            match unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) } {
+                -1 => {
+                    let error = std::io::Error::last_os_error();
+
+                    match error.raw_os_error() {
+                        Some(libc::ECHILD) => return Ok(()),
+                        Some(libc::EINTR) => continue,
+                        _ => return Err(error.into()),
+                    }
+                }
+
+                0 => return Ok(()),
+
+                pid => {
+                    let termination = match status {
+                        s if libc::WIFEXITED(s) => Termination::Exited {
+                            exit_code: libc::WEXITSTATUS(s),
+                        },
+                        s if libc::WIFSIGNALED(s) => Termination::Signaled {
+                            signal: libc::WTERMSIG(s),
+                        },
+                        _ => continue,
+                    };
+
+                    for status in self.services.values_mut() {
+                        if status.pid == Some(pid as u32) {
+                            status.state = service::State::Terminated(termination);
+                            status.pid = None;
+                            info!("found matching service setting termination {:?}", status);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
     }
+}
+
+fn enable_subreaper() -> Result<()> {
+    if matches!(
+        // SAFETY: prctl takes uint arguments
+        unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1 as libc::c_ulong) },
+        -1
+    ) {
+        return Err(Error::Io(std::io::Error::last_os_error()));
+    };
+    Ok(())
 }
 
 #[derive(Clone, Debug)]
@@ -87,7 +145,7 @@ pub struct ManagerHandle {
 }
 
 impl ManagerHandle {
-    pub async fn start(&mut self, name: ServiceName, spec: ServiceSpec) -> Result<Status, Error> {
+    pub async fn start(&mut self, name: ServiceName, spec: ServiceSpec) -> Result<Status> {
         let (tx, rx) = tokio::sync::oneshot::channel();
 
         self.events_tx
