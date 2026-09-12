@@ -56,6 +56,12 @@ impl Manager {
     fn handle_event(&mut self, event: ManagerCommands) -> Result<()> {
         match event {
             ManagerCommands::StartService { name, spec, reply } => {
+                if self.services.contains_key(&name) {
+                    if reply.send(Err(Error::Exists(name))).is_err() {
+                        debug!("failed to send start reply, requester dropped reply receiver");
+                    };
+                    return Ok(());
+                }
                 let mut cmd = std::process::Command::new(spec.command);
                 cmd.args(spec.args)
                     .stdout(std::process::Stdio::inherit())

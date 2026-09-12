@@ -1,5 +1,7 @@
 use thiserror::Error;
 
+use crate::api::service::ServiceName;
+
 #[derive(Error, Debug)]
 pub enum Error {
     #[error(transparent)]
@@ -7,6 +9,9 @@ pub enum Error {
 
     #[error("channel is closed")]
     ChannelClosed,
+
+    #[error("service {0} already exists")]
+    Exists(ServiceName),
 }
 
 impl<T> From<tokio::sync::mpsc::error::SendError<T>> for Error {
