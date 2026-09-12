@@ -10,8 +10,15 @@ mod cli;
 async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let args = cli::Args::parse();
     setup_subscriber();
-    let manager_handle = init::services::manager::Manager::start()?;
-    init::server::serve(args.socket_path, manager_handle).await?;
+    let (manager_handle, manager) = init::services::manager::Manager::start()?;
+    tokio::select! {
+        result = init::server::serve(args.socket_path, manager_handle) => {
+            result?
+        }
+        result = manager => {
+            result??
+        }
+    }
     Ok(())
 }
 

@@ -1,37 +1,38 @@
 use std::{collections::HashMap, pin::pin};
 
-use tokio::signal::unix::SignalKind;
+use tokio::signal::unix::{Signal, SignalKind};
 use tracing::{debug, error, info, warn};
 
 use crate::Result;
 use crate::api::service::{self, ServiceName, Status, Termination};
-use crate::{api::service::ServiceSpec, error::Error, services::Events};
+use crate::{api::service::ServiceSpec, error::Error, services::ManagerCommands};
 
 #[derive(Debug)]
 pub struct Manager {
-    events_rx: tokio::sync::mpsc::Receiver<Events>,
+    events_rx: tokio::sync::mpsc::Receiver<ManagerCommands>,
     services: HashMap<ServiceName, Status>,
 }
 
 impl Manager {
-    pub fn start() -> Result<ManagerHandle> {
+    pub fn start() -> Result<(ManagerHandle, tokio::task::JoinHandle<Result<()>>)> {
         if let Err(e) = enable_subreaper() {
             warn!(%e, "failed to enable subreaper");
         }
 
         let (events_tx, events_rx) = tokio::sync::mpsc::channel(32);
-        tokio::spawn(
+        let sigchld = tokio::signal::unix::signal(SignalKind::child())?;
+        let task = tokio::spawn(
             Self {
                 events_rx,
                 services: HashMap::default(),
             }
-            .run(),
+            .run(sigchld),
         );
-        Ok(ManagerHandle { events_tx })
+        Ok((ManagerHandle { events_tx }, task))
     }
 
-    pub async fn run(mut self) -> Result<()> {
-        let mut sigchld = pin!(tokio::signal::unix::signal(SignalKind::child())?);
+    pub async fn run(mut self, sigchld: Signal) -> Result<()> {
+        let mut sigchld = pin!(sigchld);
         loop {
             tokio::select! {
                 event = self.events_rx.recv() => {
@@ -52,18 +53,13 @@ impl Manager {
         Ok(())
     }
 
-    fn handle_event(&mut self, event: Events) -> Result<()> {
+    fn handle_event(&mut self, event: ManagerCommands) -> Result<()> {
         match event {
-            Events::StartService {
-                name,
-                command,
-                args,
-                reply,
-            } => {
-                let mut cmd = std::process::Command::new(command);
-                cmd.args(args)
-                    .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::piped());
+            ManagerCommands::StartService { name, spec, reply } => {
+                let mut cmd = std::process::Command::new(spec.command);
+                cmd.args(spec.args)
+                    .stdout(std::process::Stdio::inherit())
+                    .stderr(std::process::Stdio::inherit());
                 let result = match cmd.spawn() {
                     Ok(c) => {
                         let info = Status {
@@ -79,7 +75,7 @@ impl Manager {
                     debug!("failed to send start reply, requester dropped reply receiver");
                 }
             }
-            Events::GetService { name, reply } => {
+            ManagerCommands::GetService { name, reply } => {
                 let result = match self.services.get(&name) {
                     Some(s) => Ok(Some(s.clone())),
                     None => Ok(None),
@@ -149,7 +145,7 @@ fn enable_subreaper() -> Result<()> {
 
 #[derive(Clone, Debug)]
 pub struct ManagerHandle {
-    events_tx: tokio::sync::mpsc::Sender<Events>,
+    events_tx: tokio::sync::mpsc::Sender<ManagerCommands>,
 }
 
 impl ManagerHandle {
@@ -157,10 +153,9 @@ impl ManagerHandle {
         let (tx, rx) = tokio::sync::oneshot::channel();
 
         self.events_tx
-            .send(Events::StartService {
+            .send(ManagerCommands::StartService {
                 name,
-                command: spec.command,
-                args: spec.args,
+                spec,
                 reply: tx,
             })
             .await?;
@@ -171,7 +166,7 @@ impl ManagerHandle {
         let (tx, rx) = tokio::sync::oneshot::channel();
 
         self.events_tx
-            .send(Events::GetService { name, reply: tx })
+            .send(ManagerCommands::GetService { name, reply: tx })
             .await?;
 
         rx.await?

@@ -4,11 +4,10 @@ use crate::error::Error;
 pub mod manager;
 
 #[derive(Debug)]
-pub enum Events {
+pub enum ManagerCommands {
     StartService {
         name: api::service::ServiceName,
-        command: String,
-        args: Vec<String>,
+        spec: api::service::ServiceSpec,
         reply: tokio::sync::oneshot::Sender<Result<api::service::Status, Error>>,
     },
     GetService {
