@@ -1,7 +1,7 @@
 use std::error::Error;
 
 use clap::Parser;
-use init::api::service::ServiceSpec;
+use init::api::service::{Metadata, Service, ServiceSpec, ServiceStatus};
 
 mod cli;
 
@@ -18,13 +18,14 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             let mut args = command;
             let command = args.remove(0);
 
-            let service = init::api::start::StartRequest {
-                name,
+            let service = Service {
+                metadata: Metadata { name },
                 spec: ServiceSpec {
                     command,
                     args,
                     graceful_termination_period,
                 },
+                status: ServiceStatus::default(),
             };
 
             let resp = client.create_service(&service).await?;

@@ -9,10 +9,7 @@ use tokio::net::UnixListener;
 use tracing::info;
 
 use crate::{
-    api::{
-        service::{ServiceName, Status},
-        start::StartRequest,
-    },
+    api::service::{Service, ServiceName, ServiceStatus},
     server::error::ApiError,
     services::manager::ManagerHandle,
 };
@@ -55,13 +52,13 @@ pub async fn serve(
 
 async fn start(
     AxumState(state): AxumState<state::State>,
-    Json(req): Json<StartRequest>,
-) -> Result<Json<Status>, ApiError> {
-    info!("starting service {}", req.name);
+    Json(req): Json<Service>,
+) -> Result<Json<ServiceStatus>, ApiError> {
+    info!("starting service {}", req.metadata.name);
 
     let status = state
         .manager_handle
-        .start(req.name, req.spec)
+        .start(req)
         .await
         .map_err(|e| error::ApiError::StartFailure(e.to_string()))?;
 
@@ -71,7 +68,7 @@ async fn start(
 async fn get_service(
     AxumPath(name): AxumPath<ServiceName>,
     AxumState(state): AxumState<state::State>,
-) -> Result<Json<Status>, ApiError> {
+) -> Result<Json<ServiceStatus>, ApiError> {
     info!("getting service {name}");
 
     let Some(status) = state
@@ -89,7 +86,7 @@ async fn get_service(
 async fn stop_service(
     AxumPath(name): AxumPath<ServiceName>,
     AxumState(state): AxumState<state::State>,
-) -> Result<Json<Status>, ApiError> {
+) -> Result<Json<ServiceStatus>, ApiError> {
     info!("stopping service {name}");
 
     let Some(status) = state

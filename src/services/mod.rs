@@ -6,16 +6,15 @@ pub mod manager;
 #[derive(Debug)]
 pub enum ManagerCommands {
     StartService {
-        name: api::service::ServiceName,
-        spec: api::service::ServiceSpec,
-        reply: tokio::sync::oneshot::Sender<Result<api::service::Status, Error>>,
+        service: api::service::Service,
+        reply: tokio::sync::oneshot::Sender<Result<api::service::ServiceStatus, Error>>,
     },
     GetService {
         name: api::service::ServiceName,
-        reply: tokio::sync::oneshot::Sender<Result<Option<api::service::Status>, Error>>,
+        reply: tokio::sync::oneshot::Sender<Result<Option<api::service::ServiceStatus>, Error>>,
     },
     StopService {
         name: api::service::ServiceName,
-        reply: tokio::sync::oneshot::Sender<Result<Option<api::service::Status>, Error>>,
+        reply: tokio::sync::oneshot::Sender<Result<Option<api::service::ServiceStatus>, Error>>,
     },
 }

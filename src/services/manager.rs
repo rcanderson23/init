@@ -5,13 +5,13 @@ use tokio::signal::unix::{Signal, SignalKind};
 use tracing::{debug, error, info, warn};
 
 use crate::Result;
-use crate::api::service::{self, ServiceName, Status, Termination};
-use crate::{api::service::ServiceSpec, error::Error, services::ManagerCommands};
+use crate::api::service::{self, Service, ServiceName, ServiceStatus, Termination};
+use crate::{error::Error, services::ManagerCommands};
 
 #[derive(Debug)]
 pub struct Manager {
     events_rx: tokio::sync::mpsc::Receiver<ManagerCommands>,
-    services: HashMap<ServiceName, Status>,
+    services: HashMap<ServiceName, Service>,
 }
 
 impl Manager {
@@ -56,31 +56,35 @@ impl Manager {
 
     fn handle_event(&mut self, event: ManagerCommands) -> Result<()> {
         match event {
-            ManagerCommands::StartService { name, spec, reply } => {
-                if self.services.contains_key(&name) {
-                    if reply.send(Err(Error::Exists(name))).is_err() {
+            ManagerCommands::StartService { mut service, reply } => {
+                if self.services.contains_key(&service.metadata.name) {
+                    if reply
+                        .send(Err(Error::Exists(service.metadata.name)))
+                        .is_err()
+                    {
                         debug!("failed to send start reply, requester dropped reply receiver");
                     };
                     return Ok(());
                 }
-                let mut cmd = std::process::Command::new(spec.command);
+                let mut cmd = std::process::Command::new(&service.spec.command);
 
                 // kill relies on this being set to target the process group and not just the parent
                 // PID
                 // TODO: cgroupsv2 is the better solution here for killing the process groups as the
                 // group may outlive the parent
                 cmd.process_group(0);
-                cmd.args(spec.args)
+                cmd.args(&service.spec.args)
                     .stdout(std::process::Stdio::inherit())
                     .stderr(std::process::Stdio::inherit());
                 let result = match cmd.spawn() {
                     Ok(c) => {
-                        let info = Status {
+                        let status = ServiceStatus {
                             pid: Some(c.id()),
                             state: service::State::Running,
                         };
-                        self.services.insert(name, info.clone());
-                        reply.send(Ok(info))
+                        service.status = status.clone();
+                        self.services.insert(service.metadata.name.clone(), service);
+                        reply.send(Ok(status))
                     }
                     Err(e) => reply.send(Err(e.into())),
                 };
@@ -90,7 +94,7 @@ impl Manager {
             }
             ManagerCommands::GetService { name, reply } => {
                 let result = match self.services.get(&name) {
-                    Some(s) => Ok(Some(s.clone())),
+                    Some(s) => Ok(Some(s.status.clone())),
                     None => Ok(None),
                 };
                 if reply.send(result).is_err() {
@@ -99,18 +103,18 @@ impl Manager {
             }
             ManagerCommands::StopService { name, reply } => {
                 let outcome = match self.services.get_mut(&name) {
-                    Some(status) => match status.pid {
+                    Some(service) => match service.status.pid {
                         Some(pid) => match kill(pid, KillSignal::Kill) {
                             Ok(KillResult::Killed) => {
-                                status.state = service::State::Terminating;
-                                StopOutcome::Reply(Ok(Some(status.clone())))
+                                service.status.state = service::State::Terminating;
+                                StopOutcome::Reply(Ok(Some(service.status.clone())))
                             }
                             Ok(KillResult::Gone) => StopOutcome::ReapThenReply,
                             Err(e) => StopOutcome::Reply(Err(e)),
                         },
                         None => {
-                            if matches!(status.state, service::State::Terminated(_)) {
-                                StopOutcome::Reply(Ok(Some(status.clone())))
+                            if matches!(service.status.state, service::State::Terminated(_)) {
+                                StopOutcome::Reply(Ok(Some(service.status.clone())))
                             } else {
                                 StopOutcome::Reply(Err(Error::ServiceTerminated))
                             }
@@ -122,7 +126,13 @@ impl Manager {
                 let result = match outcome {
                     StopOutcome::Reply(result) => result,
                     StopOutcome::ReapThenReply => match self.reap_all() {
-                        Ok(()) => Ok(self.services.get(&name).cloned()),
+                        Ok(()) => {
+                            if let Some(service) = self.services.get(&name).cloned() {
+                                Ok(Some(service.status))
+                            } else {
+                                Ok(None)
+                            }
+                        }
                         Err(e) => Err(e),
                     },
                 };
@@ -165,11 +175,14 @@ impl Manager {
                         _ => continue,
                     };
 
-                    for status in self.services.values_mut() {
-                        if status.pid == Some(pid as u32) {
-                            status.state = service::State::Terminated(termination);
-                            status.pid = None;
-                            info!("found matching service setting termination {:?}", status);
+                    for service in self.services.values_mut() {
+                        if service.status.pid == Some(pid as u32) {
+                            service.status.state = service::State::Terminated(termination);
+                            service.status.pid = None;
+                            info!(
+                                "found matching service setting termination {} {:?}",
+                                service.metadata.name, service.status
+                            );
                             break;
                         }
                     }
@@ -196,20 +209,16 @@ pub struct ManagerHandle {
 }
 
 impl ManagerHandle {
-    pub async fn start(&self, name: ServiceName, spec: ServiceSpec) -> Result<Status> {
+    pub async fn start(&self, service: Service) -> Result<ServiceStatus> {
         let (tx, rx) = tokio::sync::oneshot::channel();
 
         self.events_tx
-            .send(ManagerCommands::StartService {
-                name,
-                spec,
-                reply: tx,
-            })
+            .send(ManagerCommands::StartService { service, reply: tx })
             .await?;
 
         rx.await?
     }
-    pub async fn get(&self, name: ServiceName) -> Result<Option<Status>> {
+    pub async fn get(&self, name: ServiceName) -> Result<Option<ServiceStatus>> {
         let (tx, rx) = tokio::sync::oneshot::channel();
 
         self.events_tx
@@ -218,7 +227,7 @@ impl ManagerHandle {
 
         rx.await?
     }
-    pub async fn stop(&self, name: ServiceName) -> Result<Option<Status>> {
+    pub async fn stop(&self, name: ServiceName) -> Result<Option<ServiceStatus>> {
         let (tx, rx) = tokio::sync::oneshot::channel();
 
         self.events_tx
@@ -240,7 +249,7 @@ enum KillResult {
 }
 
 enum StopOutcome {
-    Reply(Result<Option<Status>>),
+    Reply(Result<Option<ServiceStatus>>),
     ReapThenReply,
 }
 

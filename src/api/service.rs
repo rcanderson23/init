@@ -5,6 +5,19 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 #[derive(Clone, Debug, Hash, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Service {
+    pub metadata: Metadata,
+    pub spec: ServiceSpec,
+    #[serde(default)]
+    pub status: ServiceStatus,
+}
+
+#[derive(Clone, Debug, Hash, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Metadata {
+    pub name: ServiceName,
+}
+
+#[derive(Clone, Debug, Hash, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "String")]
 pub struct ServiceName(String);
 
@@ -56,7 +69,7 @@ impl ServiceName {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, Eq, PartialEq, Serialize, Deserialize, Default)]
 pub struct ServiceSpec {
     pub command: String,
     pub args: Vec<String>,
@@ -67,21 +80,23 @@ pub struct ServiceSpec {
     pub graceful_termination_period: Option<u64>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Status {
+#[derive(Clone, Debug, Hash, Eq, PartialEq, Serialize, Deserialize, Default)]
+pub struct ServiceStatus {
     pub pid: Option<u32>,
     pub state: State,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, Eq, PartialEq, Serialize, Deserialize, Default)]
 pub enum State {
+    #[default]
+    Unknown,
     Running,
     Stopped,
     Terminating,
     Terminated(Termination),
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, Eq, PartialEq, Serialize, Deserialize)]
 pub enum Termination {
     Exited { exit_code: i32 },
     Signaled { signal: i32 },

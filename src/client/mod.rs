@@ -16,12 +16,9 @@ use hyper_util::{
 };
 use thiserror::Error;
 use tokio::net::UnixStream;
-use tower_service::Service;
+use tower_service::Service as TowerService;
 
-use crate::api::{
-    service::{ServiceName, Status},
-    start::StartRequest,
-};
+use crate::api::service::{Service, ServiceName, ServiceStatus};
 
 #[derive(Clone, Debug)]
 pub struct Client {
@@ -43,7 +40,7 @@ impl Client {
     }
 
     /// Creates and starts a service.
-    pub async fn create_service(&self, service: &StartRequest) -> Result<Status, Error> {
+    pub async fn create_service(&self, service: &Service) -> Result<ServiceStatus, Error> {
         let request = Request::post("http://localhost/service/start")
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
@@ -61,7 +58,7 @@ impl Client {
     }
 
     /// Gets a service's status
-    pub async fn get_service(&self, name: ServiceName) -> Result<Status, Error> {
+    pub async fn get_service(&self, name: ServiceName) -> Result<ServiceStatus, Error> {
         let request = Request::get(format!("http://localhost/service/{name}/status"))
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
@@ -79,7 +76,7 @@ impl Client {
     }
 
     /// Stop a service
-    pub async fn stop_service(&self, name: ServiceName) -> Result<Status, Error> {
+    pub async fn stop_service(&self, name: ServiceName) -> Result<ServiceStatus, Error> {
         let request = Request::post(format!("http://localhost/service/{name}/stop"))
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
@@ -103,7 +100,7 @@ struct UnixConnector {
     initial: Arc<Mutex<Option<UnixStream>>>,
 }
 
-impl Service<Uri> for UnixConnector {
+impl TowerService<Uri> for UnixConnector {
     type Response = TokioIo<UnixStream>;
     type Error = io::Error;
     type Future = Pin<Box<dyn Future<Output = io::Result<Self::Response>> + Send>>;
