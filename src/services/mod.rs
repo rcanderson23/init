@@ -1,20 +1,25 @@
 use crate::api;
+use crate::api::service::ServiceName;
 use crate::error::Error;
 
 pub mod manager;
 
 #[derive(Debug)]
-pub enum ManagerCommands {
-    StartService {
+pub(crate) enum ManagerCommands {
+    Start {
         service: api::service::Service,
         reply: tokio::sync::oneshot::Sender<Result<api::service::ServiceStatus, Error>>,
     },
-    GetService {
-        name: api::service::ServiceName,
+    Get {
+        name: ServiceName,
         reply: tokio::sync::oneshot::Sender<Result<Option<api::service::ServiceStatus>, Error>>,
     },
-    StopService {
-        name: api::service::ServiceName,
+    Stop {
+        name: ServiceName,
         reply: tokio::sync::oneshot::Sender<Result<Option<api::service::ServiceStatus>, Error>>,
+    },
+    EscalateShutdown {
+        name: ServiceName,
+        token: u64,
     },
 }

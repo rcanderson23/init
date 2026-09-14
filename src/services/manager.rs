@@ -1,17 +1,23 @@
 use std::os::unix::process::CommandExt;
+use std::time::Duration;
 use std::{collections::HashMap, pin::pin};
 
 use tokio::signal::unix::{Signal, SignalKind};
+use tokio::time::Instant;
 use tracing::{debug, error, info, warn};
 
 use crate::Result;
-use crate::api::service::{self, Service, ServiceName, ServiceStatus, Termination};
+use crate::api::service::{
+    self, Metadata, Service, ServiceName, ServiceSpec, ServiceStatus, State, Termination,
+};
 use crate::{error::Error, services::ManagerCommands};
 
 #[derive(Debug)]
 pub struct Manager {
     events_rx: tokio::sync::mpsc::Receiver<ManagerCommands>,
-    services: HashMap<ServiceName, Service>,
+    events_tx: tokio::sync::mpsc::WeakSender<ManagerCommands>,
+    services: HashMap<ServiceName, ManagedService>,
+    next_shutdown_token: u64,
 }
 
 impl Manager {
@@ -25,7 +31,9 @@ impl Manager {
         let task = tokio::spawn(
             Self {
                 events_rx,
+                events_tx: events_tx.clone().downgrade(),
                 services: HashMap::default(),
+                next_shutdown_token: 1,
             }
             .run(sigchld),
         );
@@ -56,7 +64,7 @@ impl Manager {
 
     fn handle_event(&mut self, event: ManagerCommands) -> Result<()> {
         match event {
-            ManagerCommands::StartService { mut service, reply } => {
+            ManagerCommands::Start { service, reply } => {
                 if self.services.contains_key(&service.metadata.name) {
                     if reply
                         .send(Err(Error::Exists(service.metadata.name)))
@@ -82,8 +90,15 @@ impl Manager {
                             pid: Some(c.id()),
                             state: service::State::Running,
                         };
-                        service.status = status.clone();
-                        self.services.insert(service.metadata.name.clone(), service);
+                        let runtime_state = RuntimeState::Running { pid: c.id() };
+                        self.services.insert(
+                            service.metadata.name.clone(),
+                            ManagedService {
+                                metadata: service.metadata,
+                                spec: service.spec,
+                                runtime_state,
+                            },
+                        );
                         reply.send(Ok(status))
                     }
                     Err(e) => reply.send(Err(e.into())),
@@ -92,34 +107,101 @@ impl Manager {
                     debug!("failed to send start reply, requester dropped reply receiver");
                 }
             }
-            ManagerCommands::GetService { name, reply } => {
+            ManagerCommands::Get { name, reply } => {
                 let result = match self.services.get(&name) {
-                    Some(s) => Ok(Some(s.status.clone())),
+                    Some(service) => {
+                        let status = ServiceStatus::from(&service.runtime_state);
+                        Ok(Some(status))
+                    }
                     None => Ok(None),
                 };
                 if reply.send(result).is_err() {
                     debug!("failed to send get reply, requester dropped reply receiver");
                 }
             }
-            ManagerCommands::StopService { name, reply } => {
+            ManagerCommands::Stop { name, reply } => {
                 let outcome = match self.services.get_mut(&name) {
-                    Some(service) => match service.status.pid {
-                        Some(pid) => match kill(pid, KillSignal::Kill) {
-                            Ok(KillResult::Killed) => {
-                                service.status.state = service::State::Terminating;
-                                StopOutcome::Reply(Ok(Some(service.status.clone())))
+                    Some(service) => {
+                        match (
+                            service.spec.graceful_termination_period,
+                            service.runtime_state.clone(),
+                        ) {
+                            (None, RuntimeState::Running { pid }) => {
+                                match kill(pid, KillSignal::Kill) {
+                                    Ok(k) => match k {
+                                        KillResult::Killed => {
+                                            service.runtime_state = RuntimeState::Terminating {
+                                                pid,
+                                                escalation: None,
+                                            };
+                                            StopOutcome::Reply(Ok(Some(ServiceStatus {
+                                                pid: Some(pid),
+                                                state: State::Terminating,
+                                            })))
+                                        }
+                                        KillResult::Gone => StopOutcome::ReapThenReply,
+                                    },
+                                    Err(e) => StopOutcome::Reply(Err(e)),
+                                }
                             }
-                            Ok(KillResult::Gone) => StopOutcome::ReapThenReply,
-                            Err(e) => StopOutcome::Reply(Err(e)),
-                        },
-                        None => {
-                            if matches!(service.status.state, service::State::Terminated(_)) {
-                                StopOutcome::Reply(Ok(Some(service.status.clone())))
-                            } else {
-                                StopOutcome::Reply(Err(Error::ServiceTerminated))
+                            (None, _) => StopOutcome::ReapThenReply,
+                            (Some(period), RuntimeState::Running { pid }) => {
+                                let now = Instant::now();
+                                let deadline = now
+                                    .checked_add(Duration::from_secs(period))
+                                    .unwrap_or_else(|| now + Duration::from_secs(300));
+                                match kill(pid, KillSignal::Term) {
+                                    Ok(k) => match k {
+                                        KillResult::Killed => {
+                                            let shutdown_token = self.next_shutdown_token;
+                                            self.next_shutdown_token =
+                                                self.next_shutdown_token.saturating_add(1);
+
+                                            service.runtime_state = RuntimeState::Terminating {
+                                                pid,
+                                                escalation: Some(PendingShutdown {
+                                                    token: shutdown_token,
+                                                }),
+                                            };
+                                            let tx = self.events_tx.clone();
+                                            let name = name.clone();
+                                            tokio::spawn(async move {
+                                                tokio::time::sleep_until(deadline).await;
+
+                                                let Some(tx) = tx.upgrade() else {
+                                                    return;
+                                                };
+                                                let _ = tx
+                                                    .send(ManagerCommands::EscalateShutdown {
+                                                        name,
+                                                        token: shutdown_token,
+                                                    })
+                                                    .await;
+                                            });
+                                            StopOutcome::Reply(Ok(Some(ServiceStatus {
+                                                pid: Some(pid),
+                                                state: State::Terminating,
+                                            })))
+                                        }
+                                        KillResult::Gone => StopOutcome::ReapThenReply,
+                                    },
+                                    Err(e) => StopOutcome::Reply(Err(e)),
+                                }
+                            }
+                            (Some(_), RuntimeState::Terminating { pid, .. }) => {
+                                StopOutcome::Reply(Ok(Some(ServiceStatus {
+                                    pid: Some(pid),
+                                    state: State::Terminating,
+                                })))
+                            }
+                            (Some(_), RuntimeState::Terminated { termination }) => {
+                                StopOutcome::Reply(Ok(Some(ServiceStatus {
+                                    pid: None,
+                                    state: State::Terminated(termination.clone()),
+                                })))
                             }
                         }
-                    },
+                    }
                     None => StopOutcome::Reply(Ok(None)),
                 };
 
@@ -127,8 +209,9 @@ impl Manager {
                     StopOutcome::Reply(result) => result,
                     StopOutcome::ReapThenReply => match self.reap_all() {
                         Ok(()) => {
-                            if let Some(service) = self.services.get(&name).cloned() {
-                                Ok(Some(service.status))
+                            if let Some(service) = self.services.get(&name) {
+                                let status = ServiceStatus::from(&service.runtime_state);
+                                Ok(Some(status))
                             } else {
                                 Ok(None)
                             }
@@ -139,6 +222,39 @@ impl Manager {
 
                 if reply.send(result).is_err() {
                     debug!("failed to send stop reply, requester dropped reply receiver");
+                }
+            }
+            ManagerCommands::EscalateShutdown { name, token } => {
+                let Some(service) = self.services.get_mut(&name) else {
+                    return Ok(());
+                };
+
+                let RuntimeState::Terminating {
+                    pid,
+                    escalation: Some(escalation),
+                } = &service.runtime_state
+                else {
+                    return Ok(());
+                };
+                if escalation.token != token {
+                    return Ok(());
+                }
+                let pid = *pid;
+                match kill(pid, KillSignal::Kill) {
+                    Ok(KillResult::Killed) => {
+                        service.runtime_state = RuntimeState::Terminating {
+                            pid,
+                            escalation: None,
+                        };
+                    }
+                    Ok(KillResult::Gone) => {
+                        if let Err(e) = self.reap_all() {
+                            error!(%name, %e, "failed to reap after shutdown escalation");
+                        }
+                    }
+                    Err(e) => {
+                        error!(%name, %e, "failed to escalate shutdown");
+                    }
                 }
             }
         }
@@ -176,12 +292,17 @@ impl Manager {
                     };
 
                     for service in self.services.values_mut() {
-                        if service.status.pid == Some(pid as u32) {
-                            service.status.state = service::State::Terminated(termination);
-                            service.status.pid = None;
+                        let service_pid = match &service.runtime_state {
+                            RuntimeState::Running { pid } => *pid,
+                            RuntimeState::Terminating { pid, .. } => *pid,
+                            RuntimeState::Terminated { .. } => continue,
+                        };
+
+                        if service_pid == (pid as u32) {
+                            service.runtime_state = RuntimeState::Terminated { termination };
                             info!(
                                 "found matching service setting termination {} {:?}",
-                                service.metadata.name, service.status
+                                service.metadata.name, service.runtime_state
                             );
                             break;
                         }
@@ -203,6 +324,51 @@ fn enable_subreaper() -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug, Clone)]
+struct ManagedService {
+    metadata: Metadata,
+    spec: ServiceSpec,
+    runtime_state: RuntimeState,
+}
+
+#[derive(Debug, Clone)]
+enum RuntimeState {
+    Running {
+        pid: u32,
+    },
+    Terminating {
+        pid: u32,
+        escalation: Option<PendingShutdown>,
+    },
+    Terminated {
+        termination: Termination,
+    },
+}
+
+impl From<&RuntimeState> for ServiceStatus {
+    fn from(value: &RuntimeState) -> Self {
+        match value {
+            RuntimeState::Running { pid } => ServiceStatus {
+                pid: Some(*pid),
+                state: State::Running,
+            },
+            RuntimeState::Terminating { pid, .. } => ServiceStatus {
+                pid: Some(*pid),
+                state: State::Terminating,
+            },
+            RuntimeState::Terminated { termination } => ServiceStatus {
+                pid: None,
+                state: State::Terminated(termination.clone()),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PendingShutdown {
+    token: u64,
+}
+
 #[derive(Clone, Debug)]
 pub struct ManagerHandle {
     events_tx: tokio::sync::mpsc::Sender<ManagerCommands>,
@@ -213,7 +379,7 @@ impl ManagerHandle {
         let (tx, rx) = tokio::sync::oneshot::channel();
 
         self.events_tx
-            .send(ManagerCommands::StartService { service, reply: tx })
+            .send(ManagerCommands::Start { service, reply: tx })
             .await?;
 
         rx.await?
@@ -222,7 +388,7 @@ impl ManagerHandle {
         let (tx, rx) = tokio::sync::oneshot::channel();
 
         self.events_tx
-            .send(ManagerCommands::GetService { name, reply: tx })
+            .send(ManagerCommands::Get { name, reply: tx })
             .await?;
 
         rx.await?
@@ -231,7 +397,7 @@ impl ManagerHandle {
         let (tx, rx) = tokio::sync::oneshot::channel();
 
         self.events_tx
-            .send(ManagerCommands::StopService { name, reply: tx })
+            .send(ManagerCommands::Stop { name, reply: tx })
             .await?;
 
         rx.await?
