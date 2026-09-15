@@ -107,104 +107,63 @@ impl Manager {
         }
     }
 
+    fn schedule_escalation(&mut self, name: ServiceName, deadline: Instant) -> PendingShutdown {
+        let token = self.next_shutdown_token;
+        if self.next_shutdown_token == u64::MAX {
+            self.next_shutdown_token = u64::MIN;
+        } else {
+            self.next_shutdown_token = self.next_shutdown_token.saturating_add(1);
+        }
+        let tx = self.events_tx.clone();
+
+        tokio::spawn(async move {
+            tokio::time::sleep_until(deadline).await;
+
+            let Some(tx) = tx.upgrade() else {
+                return;
+            };
+            let _ = tx
+                .send(ManagerCommands::EscalateShutdown { name, token })
+                .await;
+        });
+
+        PendingShutdown { token }
+    }
+
     fn stop_service(&mut self, name: &ServiceName) -> Result<Option<ServiceStatus>> {
-        let outcome = match self.services.get_mut(name) {
-            Some(service) => {
-                match (
-                    service.spec.graceful_termination_period,
-                    service.runtime_state.clone(),
-                ) {
-                    (None, RuntimeState::Running { pid }) => match kill(pid, KillSignal::Kill) {
-                        Ok(k) => match k {
-                            KillResult::Killed => {
-                                service.runtime_state = RuntimeState::Terminating {
-                                    pid,
-                                    escalation: None,
-                                };
-                                StopOutcome::Reply(Ok(Some(ServiceStatus {
-                                    pid: Some(pid),
-                                    state: State::Terminating,
-                                })))
-                            }
-                            KillResult::Gone => StopOutcome::ReapThenReply,
-                        },
-                        Err(e) => StopOutcome::Reply(Err(e)),
-                    },
-                    (None, _) => StopOutcome::ReapThenReply,
-                    (Some(period), RuntimeState::Running { pid }) => {
-                        let now = Instant::now();
-                        let deadline = now
-                            .checked_add(Duration::from_secs(period))
-                            .unwrap_or_else(|| now + Duration::from_secs(300));
-                        match kill(pid, KillSignal::Term) {
-                            Ok(k) => match k {
-                                KillResult::Killed => {
-                                    let shutdown_token = self.next_shutdown_token;
-                                    self.next_shutdown_token =
-                                        self.next_shutdown_token.saturating_add(1);
-
-                                    service.runtime_state = RuntimeState::Terminating {
-                                        pid,
-                                        escalation: Some(PendingShutdown {
-                                            token: shutdown_token,
-                                        }),
-                                    };
-                                    let tx = self.events_tx.clone();
-                                    let name = name.clone();
-                                    tokio::spawn(async move {
-                                        tokio::time::sleep_until(deadline).await;
-
-                                        let Some(tx) = tx.upgrade() else {
-                                            return;
-                                        };
-                                        let _ = tx
-                                            .send(ManagerCommands::EscalateShutdown {
-                                                name,
-                                                token: shutdown_token,
-                                            })
-                                            .await;
-                                    });
-                                    StopOutcome::Reply(Ok(Some(ServiceStatus {
-                                        pid: Some(pid),
-                                        state: State::Terminating,
-                                    })))
-                                }
-                                KillResult::Gone => StopOutcome::ReapThenReply,
-                            },
-                            Err(e) => StopOutcome::Reply(Err(e)),
-                        }
-                    }
-                    (Some(_), RuntimeState::Terminating { pid, .. }) => {
-                        StopOutcome::Reply(Ok(Some(ServiceStatus {
-                            pid: Some(pid),
-                            state: State::Terminating,
-                        })))
-                    }
-                    (Some(_), RuntimeState::Terminated { termination }) => {
-                        StopOutcome::Reply(Ok(Some(ServiceStatus {
-                            pid: None,
-                            state: State::Terminated(termination.clone()),
-                        })))
-                    }
-                }
-            }
-            None => StopOutcome::Reply(Ok(None)),
+        let Some(service) = self.services.get_mut(name) else {
+            return Ok(None);
+        };
+        let pid = match &service.runtime_state {
+            RuntimeState::Running { pid } => *pid,
+            _ => return Ok(Some(ServiceStatus::from(&service.runtime_state))),
         };
 
-        match outcome {
-            StopOutcome::Reply(result) => result,
-            StopOutcome::ReapThenReply => match self.reap_all() {
-                Ok(()) => {
-                    if let Some(service) = self.services.get(name) {
-                        let status = ServiceStatus::from(&service.runtime_state);
-                        Ok(Some(status))
-                    } else {
-                        Ok(None)
-                    }
-                }
-                Err(e) => Err(e),
-            },
+        let deadline = service.spec.graceful_termination_period.map(|period| {
+            let now = Instant::now();
+            now.checked_add(Duration::from_secs(period))
+                .unwrap_or_else(|| now + Duration::from_secs(300))
+        });
+
+        let signal = if deadline.is_some() {
+            KillSignal::Term
+        } else {
+            KillSignal::Kill
+        };
+
+        if matches!(kill(pid, signal)?, KillResult::Gone) {
+            self.reap_all()?;
+            return Ok(self.get_service(name));
         }
+
+        let escalation = deadline.map(|d| self.schedule_escalation(name.clone(), d));
+
+        let Some(service) = self.services.get_mut(name) else {
+            return Ok(None);
+        };
+        service.runtime_state = RuntimeState::Terminating { pid, escalation };
+
+        Ok(Some(ServiceStatus::from(&service.runtime_state)))
     }
 
     fn escalate_shutdown(&mut self, name: &ServiceName, token: u64) -> Result<()> {
@@ -416,11 +375,6 @@ enum KillSignal {
 enum KillResult {
     Killed,
     Gone,
-}
-
-enum StopOutcome {
-    Reply(Result<Option<ServiceStatus>>),
-    ReapThenReply,
 }
 
 fn kill(pid: u32, signal: KillSignal) -> Result<KillResult> {
