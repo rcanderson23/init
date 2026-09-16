@@ -14,6 +14,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             name,
             command,
             graceful_termination_period,
+            pty,
         } => {
             let mut args = command;
             let command = args.remove(0);
@@ -24,6 +25,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                     command,
                     args,
                     graceful_termination_period,
+                    pty,
                 },
                 status: ServiceStatus::default(),
             };

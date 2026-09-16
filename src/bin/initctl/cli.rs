@@ -25,6 +25,10 @@ pub enum Command {
         /// Amount of time before process has to terminate gracefully before being sent a SIGKILL.
         /// Measured in seconds.
         graceful_termination_period: Option<u64>,
+
+        /// When set, allocates a pty for the service
+        #[arg(long)]
+        pty: bool,
     },
     Get {
         #[arg(long)]

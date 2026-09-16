@@ -78,6 +78,10 @@ pub struct ServiceSpec {
     /// Measured in seconds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub graceful_termination_period: Option<u64>,
+
+    /// Determines if a pty should be created for the service
+    #[serde(default)]
+    pub pty: bool,
 }
 
 #[derive(Clone, Debug, Hash, Eq, PartialEq, Serialize, Deserialize, Default)]

@@ -6,10 +6,11 @@ use tokio::signal::unix::{Signal, SignalKind};
 use tokio::time::Instant;
 use tracing::{debug, error, info, warn};
 
-use crate::Result;
 use crate::api::service::{
     self, Metadata, Service, ServiceName, ServiceSpec, ServiceStatus, State, Termination,
 };
+use crate::terminal::Pty;
+use crate::{Result, terminal};
 use crate::{error::Error, services::ManagerCommands};
 
 #[derive(Debug)]
@@ -67,15 +68,47 @@ impl Manager {
             return Err(Error::Exists(service.metadata.name));
         }
         let mut cmd = std::process::Command::new(&service.spec.command);
+        cmd.args(&service.spec.args);
+        let pty = if service.spec.pty {
+            Some(Pty::new()?)
+        } else {
+            None
+        };
+        if let Some(pty) = pty {
+            let pts = pty.open_pts()?;
+            let (stdin, stdout, stderr) = pts.into_stdio()?;
 
-        // kill relies on this being set to target the process group and not just the parent
-        // PID
-        // TODO: cgroupsv2 is the better solution here for killing the process groups as the
-        // group may outlive the parent
-        cmd.process_group(0);
-        cmd.args(&service.spec.args)
-            .stdout(std::process::Stdio::inherit())
-            .stderr(std::process::Stdio::inherit());
+            cmd.stdin(stdin).stdout(stdout).stderr(stderr);
+
+            // TODO: replace this with user env and fallback if missing?
+            cmd.env("TERM", "xterm-256color");
+
+            // SAFETY: only async-signal-safe functions are called inside
+            unsafe {
+                cmd.pre_exec(|| {
+                    if libc::setsid() == -1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+
+                    // fd 0 is pts configured on the process' stdin
+                    if libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY, 0 as libc::c_int) == -1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                })
+            };
+            // TODO: replace with terminal handle
+            terminal::pty_io(pty);
+        } else {
+            // kill relies on this being set to target the process group and not just the parent
+            // PID
+            // TODO: cgroupsv2 is the better solution here for killing the process groups as the
+            // group may outlive the parent
+            cmd.process_group(0);
+            cmd.stdout(std::process::Stdio::inherit())
+                .stderr(std::process::Stdio::inherit());
+        }
+
         match cmd.spawn() {
             Ok(c) => {
                 let status = ServiceStatus {
