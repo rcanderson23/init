@@ -1,11 +1,10 @@
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::process::Stdio;
-use std::task::{Poll, ready};
 
 use tokio::io::unix::AsyncFd;
-use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::Result;
+use crate::terminal::TermSize;
 
 #[derive(Debug)]
 pub struct Pty(AsyncFd<OwnedFd>);
@@ -33,13 +32,15 @@ impl Pty {
             return Err(std::io::Error::last_os_error().into());
         }
 
-        Ok(Self(AsyncFd::new(fd)?))
+        let pty = Self(AsyncFd::new(fd)?);
+        pty.resize(TermSize::default())?;
+        Ok(pty)
     }
 
     pub fn open_pts(&self) -> Result<Pts> {
         let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
 
-        // SAFETY:
+        // SAFETY: fd is owned and proper integer flags are passed
         let fd = unsafe { libc::ioctl(self.0.as_raw_fd(), libc::TIOCGPTPEER, flags) };
         if fd == -1 {
             return Err(std::io::Error::last_os_error().into());
@@ -48,25 +49,18 @@ impl Pty {
         // SAFETY: file descriptor is newly created and not owned anywhere else
         Ok(Pts(unsafe { OwnedFd::from_raw_fd(fd) }))
     }
-}
 
-impl AsyncRead for Pty {
-    fn poll_read(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &mut tokio::io::ReadBuf<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        if buf.remaining() == 0 {
-            return Poll::Ready(Ok(()));
+    pub async fn read(&self, buf: &mut [u8]) -> Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
         }
         loop {
-            let mut guard = ready!(self.0.poll_read_ready(cx))?;
+            let mut guard = self.0.readable().await?;
             let result = guard.try_io(|inner| {
-                let unfilled = buf.initialize_unfilled();
                 let fd = inner.as_raw_fd();
 
                 // SAFETY: fd is owned and buffer is initialized and valid pointer passed
-                let read = unsafe { libc::read(fd, unfilled.as_mut_ptr().cast(), unfilled.len()) };
+                let read = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
 
                 if read == -1 {
                     Err(std::io::Error::last_os_error())
@@ -75,29 +69,19 @@ impl AsyncRead for Pty {
                 }
             });
             match result {
-                Ok(Ok(read)) => {
-                    buf.advance(read);
-                    return Poll::Ready(Ok(()));
-                }
                 Ok(Err(e)) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Ok(Err(e)) => return Poll::Ready(Err(e)),
+                Ok(result) => return Ok(result?),
                 Err(_) => continue,
             }
         }
     }
-}
 
-impl AsyncWrite for Pty {
-    fn poll_write(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &[u8],
-    ) -> std::task::Poll<std::io::Result<usize>> {
+    pub async fn write(&self, buf: &[u8]) -> Result<usize> {
         if buf.is_empty() {
-            return Poll::Ready(Ok(0));
+            return Ok(0);
         }
         loop {
-            let mut guard = ready!(self.0.poll_write_ready(cx))?;
+            let mut guard = self.0.writable().await?;
             let result = guard.try_io(|inner| {
                 let fd = inner.as_raw_fd();
 
@@ -111,28 +95,27 @@ impl AsyncWrite for Pty {
                 }
             });
             match result {
-                Ok(Ok(written)) => {
-                    return Poll::Ready(Ok(written));
-                }
                 Ok(Err(e)) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Ok(Err(e)) => return Poll::Ready(Err(e)),
+                Ok(result) => {
+                    return Ok(result?);
+                }
                 Err(_) => continue,
             }
         }
     }
+    pub fn resize(&self, term_size: TermSize) -> Result<()> {
+        let size = libc::winsize {
+            ws_row: term_size.rows,
+            ws_col: term_size.columns,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
 
-    fn poll_flush(
-        self: std::pin::Pin<&mut Self>,
-        _cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        Poll::Ready(Ok(()))
-    }
-
-    fn poll_shutdown(
-        self: std::pin::Pin<&mut Self>,
-        _cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        Poll::Ready(Ok(()))
+        // SAFETY: descriptor stays owned and size is fully initialized.
+        if unsafe { libc::ioctl(self.0.as_raw_fd(), libc::TIOCSWINSZ, &size) } == -1 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(())
     }
 }
 

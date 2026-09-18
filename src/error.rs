@@ -18,6 +18,9 @@ pub enum Error {
 
     #[error("invalid pid conversion: {0}")]
     InvalidPid(u32),
+
+    #[error("client already attached to service")]
+    ActiveAttachment,
 }
 
 impl<T> From<tokio::sync::mpsc::error::SendError<T>> for Error {

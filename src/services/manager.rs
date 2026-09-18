@@ -9,7 +9,7 @@ use tracing::{debug, error, info, warn};
 use crate::api::service::{
     self, Metadata, Service, ServiceName, ServiceSpec, ServiceStatus, State, Termination,
 };
-use crate::terminal::Pty;
+use crate::terminal::{Pty, TermHandle};
 use crate::{Result, terminal};
 use crate::{error::Error, services::ManagerCommands};
 
@@ -74,7 +74,7 @@ impl Manager {
         } else {
             None
         };
-        if let Some(pty) = pty {
+        if let Some(pty) = &pty {
             let pts = pty.open_pts()?;
             let (stdin, stdout, stderr) = pts.into_stdio()?;
 
@@ -97,8 +97,6 @@ impl Manager {
                     Ok(())
                 })
             };
-            // TODO: replace with terminal handle
-            terminal::pty_io(pty);
         } else {
             // kill relies on this being set to target the process group and not just the parent
             // PID
@@ -116,12 +114,19 @@ impl Manager {
                     state: service::State::Running,
                 };
                 let runtime_state = RuntimeState::Running { pid: c.id() };
+                // TODO: replace with terminal handle
+                let term_handle = if let Some(pty) = pty {
+                    Some(terminal::Terminal::start(pty)?)
+                } else {
+                    None
+                };
                 self.services.insert(
                     service.metadata.name.clone(),
                     ManagedService {
                         metadata: service.metadata,
                         spec: service.spec,
                         runtime_state,
+                        term_handle,
                     },
                 );
                 Ok(status)
@@ -289,7 +294,7 @@ impl Manager {
 
                     for service in self.services.values_mut() {
                         let service_pid = match &service.runtime_state {
-                            RuntimeState::Running { pid } => *pid,
+                            RuntimeState::Running { pid, .. } => *pid,
                             RuntimeState::Terminating { pid, .. } => *pid,
                             RuntimeState::Terminated { .. } => continue,
                         };
@@ -325,6 +330,7 @@ struct ManagedService {
     metadata: Metadata,
     spec: ServiceSpec,
     runtime_state: RuntimeState,
+    term_handle: Option<TermHandle>,
 }
 
 #[derive(Debug, Clone)]
