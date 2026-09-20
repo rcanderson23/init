@@ -4,7 +4,7 @@ use std::process::Stdio;
 use tokio::io::unix::AsyncFd;
 
 use crate::Result;
-use crate::terminal::TermSize;
+use crate::api::attach::TermSize;
 
 #[derive(Debug)]
 pub struct Pty(AsyncFd<OwnedFd>);

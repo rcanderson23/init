@@ -6,10 +6,11 @@ use tokio::signal::unix::{Signal, SignalKind};
 use tokio::time::Instant;
 use tracing::{debug, error, info, warn};
 
+use crate::api::attach::TermSize;
 use crate::api::service::{
     self, Metadata, Service, ServiceName, ServiceSpec, ServiceStatus, State, Termination,
 };
-use crate::terminal::{Pty, TermHandle};
+use crate::terminal::{Pty, ServerAttachment, TermHandle};
 use crate::{Result, terminal};
 use crate::{error::Error, services::ManagerCommands};
 
@@ -258,6 +259,33 @@ impl Manager {
                     error!(%e, "{name} failed to escalate shutdown");
                 }
             }
+            ManagerCommands::Attach {
+                name,
+                term_size,
+                reply,
+            } => {
+                let Some(service) = self.services.get(&name) else {
+                    let _ = reply.send(Err(Error::ServiceNotFound));
+                    return Ok(());
+                };
+
+                let Some(term_handle) = service.term_handle.clone() else {
+                    let _ = reply.send(Err(Error::NoPty));
+                    return Ok(());
+                };
+
+                tokio::spawn(async move {
+                    let (pty_attachment, server_attachent) = terminal::create_attachment_pair();
+
+                    if let Err(e) = term_handle.attach(pty_attachment, term_size).await {
+                        let _ = reply.send(Err(e));
+                        return;
+                    };
+                    if reply.send(Ok(server_attachent)).is_err() {
+                        debug!("failed to send attach reply, requester dropped reply receiver");
+                    }
+                });
+            }
         }
         Ok(())
     }
@@ -400,6 +428,20 @@ impl ManagerHandle {
 
         self.events_tx
             .send(ManagerCommands::Stop { name, reply: tx })
+            .await?;
+
+        rx.await?
+    }
+
+    pub async fn attach(&self, name: ServiceName, term_size: TermSize) -> Result<ServerAttachment> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+
+        self.events_tx
+            .send(ManagerCommands::Attach {
+                name,
+                term_size,
+                reply: tx,
+            })
             .await?;
 
         rx.await?

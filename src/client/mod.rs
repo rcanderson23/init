@@ -9,16 +9,19 @@ use std::{
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
-use hyper::{Request, StatusCode, Uri};
+use hyper::{Request, StatusCode, Uri, header, upgrade::Upgraded};
 use hyper_util::{
     client::legacy::Client as HttpClient,
     rt::{TokioExecutor, TokioIo},
 };
 use thiserror::Error;
-use tokio::net::UnixStream;
+use tokio::{io::AsyncWriteExt, net::UnixStream, sync::mpsc};
 use tower_service::Service as TowerService;
 
-use crate::api::service::{Service, ServiceName, ServiceStatus};
+use crate::api::{
+    attach::{RequestFrame, ResponseFrame, TermSize, read_response_frame},
+    service::{Service, ServiceName, ServiceStatus},
+};
 
 #[derive(Clone, Debug)]
 pub struct Client {
@@ -92,6 +95,73 @@ impl Client {
         }
         Ok(serde_json::from_slice(&body)?)
     }
+
+    /// Attach to a service's PTY
+    pub async fn attach(
+        &self,
+        name: ServiceName,
+        term_size: TermSize,
+        input: mpsc::Receiver<RequestFrame>,
+        output: mpsc::Sender<ResponseFrame>,
+    ) -> Result<(), Error> {
+        let request = Request::post(format!(
+            "http://localhost/service/{name}/attach?rows={}&columns={}",
+            term_size.rows, term_size.columns,
+        ))
+        .header(header::CONNECTION, "Upgrade")
+        .header(header::UPGRADE, "init-pty")
+        .body(Full::new(Bytes::default()))?;
+        let mut response = self.inner.request(request).await?;
+        if response.status() != StatusCode::SWITCHING_PROTOCOLS {
+            let status = response.status();
+            let body = response.into_body().collect().await?.to_bytes();
+
+            return Err(Error::Api {
+                status,
+                body: String::from_utf8_lossy(&body).into_owned(),
+            });
+        }
+
+        let upgraded = hyper::upgrade::on(&mut response).await?;
+        let io = TokioIo::new(upgraded);
+
+        drive_attach(io, input, output).await?;
+
+        Ok(())
+    }
+}
+
+async fn drive_attach(
+    upgraded: TokioIo<Upgraded>,
+    mut input: mpsc::Receiver<RequestFrame>,
+    output: mpsc::Sender<ResponseFrame>,
+) -> Result<(), Error> {
+    let (mut reader, mut writer) = tokio::io::split(upgraded);
+    loop {
+        tokio::select! {
+            frame = input.recv() => {
+                let Some(frame) = frame else {
+                    break;
+                };
+                let detach = matches!(frame, RequestFrame::Detach);
+                let bytes = Bytes::try_from(frame)?;
+                writer.write_all(&bytes).await?;
+                if detach {
+                    break;
+                }
+
+            }
+            frame = read_response_frame(&mut reader) => {
+                let frame = frame?;
+                let closed = matches!(frame, ResponseFrame::Closed);
+
+                if output.send(frame).await.is_err() || closed {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug)]
@@ -141,4 +211,7 @@ pub enum Error {
 
     #[error("server returned {status}: {body}")]
     Api { status: StatusCode, body: String },
+
+    #[error(transparent)]
+    ChannelSend(#[from] tokio::sync::mpsc::error::SendError<ResponseFrame>),
 }

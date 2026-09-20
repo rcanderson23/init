@@ -21,6 +21,12 @@ pub enum Error {
 
     #[error("client already attached to service")]
     ActiveAttachment,
+
+    #[error("service not found")]
+    ServiceNotFound,
+
+    #[error("service not configured with pty")]
+    NoPty,
 }
 
 impl<T> From<tokio::sync::mpsc::error::SendError<T>> for Error {

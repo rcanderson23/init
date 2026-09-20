@@ -2,16 +2,23 @@ use std::{io::ErrorKind, path::Path};
 
 use axum::{
     Json, Router,
-    extract::{Path as AxumPath, State as AxumState},
+    extract::{Path as AxumPath, Query, Request, State as AxumState},
+    response::IntoResponse,
     routing::{get, post},
 };
-use tokio::net::UnixListener;
-use tracing::info;
+use hyper::{StatusCode, header};
+use hyper_util::rt::TokioIo;
+use tokio::{io::AsyncWriteExt, net::UnixListener};
+use tracing::{error, info};
 
 use crate::{
-    api::service::{Service, ServiceName, ServiceStatus},
+    api::{
+        attach::{RequestFrame, ResponseFrame, TermSize, read_client_frame},
+        service::{Service, ServiceName, ServiceStatus},
+    },
     server::error::ApiError,
     services::manager::ManagerHandle,
+    terminal::{ClientControl, ServerAttachment, ServerFrame},
 };
 
 mod error;
@@ -43,6 +50,7 @@ pub async fn serve(
         .route("/service/start", post(start))
         .route("/service/{name}/status", get(get_service))
         .route("/service/{name}/stop", post(stop_service))
+        .route("/service/{name}/attach", post(attach_service))
         .with_state(state::State { manager_handle });
     info!("listening on {}", socket_path.as_ref().display());
     axum::serve(listener, router).await.unwrap();
@@ -99,4 +107,84 @@ async fn stop_service(
     };
 
     Ok(Json(status))
+}
+
+async fn attach_service(
+    AxumPath(name): AxumPath<ServiceName>,
+    Query(term_size): Query<TermSize>,
+    AxumState(state): AxumState<state::State>,
+    mut request: Request,
+) -> impl IntoResponse {
+    let Ok(attachment) = state.manager_handle.attach(name.clone(), term_size).await else {
+        return ApiError::NotFound(name).into_response();
+    };
+
+    let upgraded = hyper::upgrade::on(&mut request);
+    tokio::spawn(async move {
+        match upgraded.await {
+            Ok(upgraded) => drive_pty_attachment(TokioIo::new(upgraded), attachment).await,
+            Err(e) => error!(%e, "failed to upgrade attach connection"),
+        }
+    });
+
+    axum::response::Response::builder()
+        .status(StatusCode::SWITCHING_PROTOCOLS)
+        .header(header::CONNECTION, header::UPGRADE)
+        .header(header::UPGRADE, "init-pty")
+        .body(axum::body::Body::empty())
+        .unwrap()
+}
+
+async fn drive_pty_attachment(
+    stream: TokioIo<hyper::upgrade::Upgraded>,
+    mut attachment: ServerAttachment,
+) {
+    let (mut reader, mut writer) = tokio::io::split(stream);
+
+    loop {
+        tokio::select! {
+            request = read_client_frame(&mut reader) => {
+                let request = match request {
+                    Ok(request) => request,
+                    Err(e) => {
+                        error!(%e, "failed to read client pty frame");
+                        let _ = attachment.control_tx.send(ClientControl::Detach).await;
+                        break;
+                    }
+                };
+
+                let detach = matches!(request, RequestFrame::Detach);
+                let result = match request {
+                    RequestFrame::Input(bytes) => attachment.client_tx.send(bytes).await.map_err(|_| ()),
+                    RequestFrame::Resize(term_size) => attachment.control_tx.send(ClientControl::Resize(term_size)).await.map_err(|_| ()),
+                    RequestFrame::Detach => attachment.control_tx.send(ClientControl::Detach).await.map_err(|_| ()),
+                };
+
+                if result.is_err() || detach {
+                    break;
+                }
+            }
+            frame = attachment.server_rx.recv() => {
+                let Some(frame) = frame else {
+                    break;
+                };
+                let response = match frame {
+                    ServerFrame::Output(bytes) => ResponseFrame::Output(bytes),
+                    ServerFrame::Closed => ResponseFrame::Closed,
+                    ServerFrame::Error(bytes) => ResponseFrame::Error(String::from_utf8_lossy(&bytes).into_owned()),
+                };
+                let bytes = match bytes::Bytes::try_from(response) {
+                    Ok(bytes) => bytes,
+                    Err(e) => {
+                        error!(%e, "failed to encode server pty frame");
+                        break;
+                    }
+                };
+                if let Err(e) = writer.write_all(&bytes).await {
+                    error!(%e, "failed to write server pty frame");
+                    break;
+                }
+            }
+        }
+    }
 }

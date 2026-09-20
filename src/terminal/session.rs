@@ -5,6 +5,7 @@ use tokio::sync::{mpsc, oneshot};
 use tracing::error;
 
 use crate::Result;
+use crate::api::attach::TermSize;
 use crate::error::Error;
 use crate::terminal::Pty;
 
@@ -21,7 +22,7 @@ enum TerminalEvent {
 pub struct Terminal {
     pty: Pty,
     rx: mpsc::Receiver<TermCommand>,
-    attachment: Option<Attachment>,
+    attachment: Option<PtyAttachment>,
 }
 
 impl Terminal {
@@ -184,7 +185,7 @@ pub struct TermHandle {
 }
 
 impl TermHandle {
-    pub async fn attach(&self, attachment: Attachment, term_size: TermSize) -> Result<()> {
+    pub async fn attach(&self, attachment: PtyAttachment, term_size: TermSize) -> Result<()> {
         let (reply, receiver) = oneshot::channel();
         self.tx
             .send(TermCommand::Attach {
@@ -200,17 +201,24 @@ impl TermHandle {
 #[derive(Debug)]
 pub enum TermCommand {
     Attach {
-        attachment: Attachment,
+        attachment: PtyAttachment,
         term_size: TermSize,
         reply: oneshot::Sender<Result<()>>,
     },
 }
 
 #[derive(Debug)]
-pub struct Attachment {
+pub struct PtyAttachment {
     pub client_rx: mpsc::Receiver<Bytes>,
     pub control_rx: mpsc::Receiver<ClientControl>,
     pub server_tx: mpsc::Sender<ServerFrame>,
+}
+
+#[derive(Debug)]
+pub struct ServerAttachment {
+    pub client_tx: mpsc::Sender<Bytes>,
+    pub control_tx: mpsc::Sender<ClientControl>,
+    pub server_rx: mpsc::Receiver<ServerFrame>,
 }
 
 #[derive(Debug)]
@@ -224,19 +232,4 @@ pub enum ServerFrame {
     Output(Bytes),
     Closed,
     Error(Bytes),
-}
-
-#[derive(Clone, Debug)]
-pub struct TermSize {
-    pub rows: u16,
-    pub columns: u16,
-}
-
-impl Default for TermSize {
-    fn default() -> Self {
-        Self {
-            rows: 24,
-            columns: 80,
-        }
-    }
 }
