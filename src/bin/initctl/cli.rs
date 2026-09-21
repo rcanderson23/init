@@ -38,4 +38,8 @@ pub enum Command {
         #[arg(long)]
         name: ServiceName,
     },
+    Attach {
+        #[arg(long)]
+        name: ServiceName,
+    },
 }

@@ -27,6 +27,7 @@ serde_json = { version = "1" }
 thiserror = "2.0.20"
 tokio = { version = "1.53.1", default-features = false, features = [
   "io-util",
+  "io-std",
   "rt",
   "net",
   "macros",

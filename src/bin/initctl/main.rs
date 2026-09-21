@@ -1,8 +1,11 @@
 use std::error::Error;
+use std::os::fd::AsRawFd;
 
 use clap::Parser;
 use init::api::service::{Metadata, Service, ServiceSpec, ServiceStatus};
+use tokio::sync::mpsc;
 
+mod attach;
 mod cli;
 
 #[tokio::main(flavor = "current_thread")]
@@ -40,6 +43,34 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         cli::Command::Stop { name } => {
             let resp = client.stop_service(name).await?;
             println!("{:?}", resp);
+        }
+        cli::Command::Attach { name } => {
+            let stdin = attach::StdinFd::new()?;
+            let stdin_fd = stdin.as_raw_fd();
+            let term_size = init::terminal::terminal_size(stdin.as_raw_fd())?;
+            let (input_tx, input_rx) = mpsc::channel(128);
+            let (output_tx, output_rx) = mpsc::channel(128);
+
+            let guard = init::terminal::RawTermGuard::new(stdin_fd)?;
+
+            let result = tokio::select! {
+                result = attach::drive_terminal_io(stdin, input_tx.clone(), output_rx) => {
+                    result.map_err(|e| Box::new(e) as Box<dyn Error + Send + Sync>)
+                }
+                result = client.attach(name.clone(), term_size, input_rx, output_tx) => {
+                    result.map_err(|e| Box::new(e) as Box<dyn Error + Send + Sync>)
+                }
+                result = attach::watch_sigwinch(input_tx.clone(), stdin_fd) => {
+                    result.map_err(|e| Box::new(e) as Box<dyn Error + Send + Sync>)
+                }
+            };
+
+            drop(guard);
+            attach::restore_terminal().await?;
+
+            println!("\nRun 'initctl attach {}' to reattach.", name);
+
+            result?;
         }
     }
     Ok(())

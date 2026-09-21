@@ -18,6 +18,21 @@ enum TerminalEvent {
     Command(Option<TermCommand>),
 }
 
+fn detach_pty(
+    pty: &Pty,
+    attachment: &mut Option<PtyAttachment>,
+    pending: &mut Vec<u8>,
+    offset: &mut usize,
+) {
+    if let Err(e) = pty.resize(TermSize::default()) {
+        error!(%e, "failed to resize terminal on detach");
+    }
+
+    *attachment = None;
+    pending.clear();
+    *offset = 0;
+}
+
 #[derive(Debug)]
 pub struct Terminal {
     pty: Pty,
@@ -84,9 +99,7 @@ impl Terminal {
                     if let Some(bytes) = bytes {
                         pending = bytes.to_vec();
                     } else {
-                        attachment = None;
-                        pending.clear();
-                        offset = 0;
+                        detach_pty(&pty, &mut attachment, &mut pending, &mut offset);
                     }
                 }
                 TerminalEvent::Control(client_control) => match client_control {
@@ -97,15 +110,11 @@ impl Terminal {
                             }
                         }
                         ClientControl::Detach => {
-                            attachment = None;
-                            pending.clear();
-                            offset = 0;
+                            detach_pty(&pty, &mut attachment, &mut pending, &mut offset);
                         }
                     },
                     None => {
-                        attachment = None;
-                        pending.clear();
-                        offset = 0;
+                        detach_pty(&pty, &mut attachment, &mut pending, &mut offset);
                     }
                 },
                 TerminalEvent::Read(result) => match result {
@@ -118,9 +127,7 @@ impl Terminal {
                             false
                         };
                         if disconnect {
-                            attachment = None;
-                            pending.clear();
-                            offset = 0;
+                            detach_pty(&pty, &mut attachment, &mut pending, &mut offset);
                         }
                     }
                     Err(Error::Io(e)) if e.raw_os_error() == Some(libc::EIO) => {
@@ -167,7 +174,7 @@ impl Terminal {
                                 error!(%e, "failed to resize terminal on attach");
                             };
                             if reply.send(Ok(())).is_err() {
-                                attachment = None;
+                                detach_pty(&pty, &mut attachment, &mut pending, &mut offset);
                             };
                         }
                     },
