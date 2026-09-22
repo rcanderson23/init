@@ -122,7 +122,10 @@ async fn attach_service(
     let upgraded = hyper::upgrade::on(&mut request);
     tokio::spawn(async move {
         match upgraded.await {
-            Ok(upgraded) => drive_pty_attachment(TokioIo::new(upgraded), attachment).await,
+            Ok(upgraded) => {
+                info!(%name, "client connected to pty");
+                drive_pty_attachment(TokioIo::new(upgraded), attachment).await
+            }
             Err(e) => error!(%e, "failed to upgrade attach connection"),
         }
     });
@@ -135,6 +138,7 @@ async fn attach_service(
         .unwrap()
 }
 
+// TODO: refactor to return a result which should allow for better/cleaner observability
 async fn drive_pty_attachment(
     stream: TokioIo<hyper::upgrade::Upgraded>,
     mut attachment: ServerAttachment,
@@ -146,6 +150,10 @@ async fn drive_pty_attachment(
             request = read_client_frame(&mut reader) => {
                 let request = match request {
                     Ok(request) => request,
+                    Err(e) if matches!(e.kind(), std::io::ErrorKind::UnexpectedEof) => {
+                        info!("client disconnected from pty");
+                        break;
+                    }
                     Err(e) => {
                         error!(%e, "failed to read client pty frame");
                         let _ = attachment.control_tx.send(ClientControl::Detach).await;
