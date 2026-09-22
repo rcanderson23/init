@@ -173,6 +173,7 @@ async fn drive_pty_attachment(
                     ServerFrame::Closed => ResponseFrame::Closed,
                     ServerFrame::Error(bytes) => ResponseFrame::Error(String::from_utf8_lossy(&bytes).into_owned()),
                 };
+                let detach = matches!(response, ResponseFrame::Closed | ResponseFrame::Error(_));
                 let bytes = match bytes::Bytes::try_from(response) {
                     Ok(bytes) => bytes,
                     Err(e) => {
@@ -182,6 +183,9 @@ async fn drive_pty_attachment(
                 };
                 if let Err(e) = writer.write_all(&bytes).await {
                     error!(%e, "failed to write server pty frame");
+                    break;
+                }
+                if detach {
                     break;
                 }
             }

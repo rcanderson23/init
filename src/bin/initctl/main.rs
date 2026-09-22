@@ -53,9 +53,18 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
 
             let guard = init::terminal::RawTermGuard::new(stdin_fd)?;
 
+            let mut reattachable = false;
             let result = tokio::select! {
                 result = attach::drive_terminal_io(stdin, input_tx.clone(), output_rx) => {
-                    result.map_err(|e| Box::new(e) as Box<dyn Error + Send + Sync>)
+                    match result {
+                        Ok(outcome) => {
+                            if matches!(outcome, attach::AttachOutcome::Detach){
+                                reattachable = true;
+                            }
+                            Ok(())
+                        }
+                        Err(e) => Err(Box::new(e) as Box<dyn Error + Send + Sync>),
+                    }
                 }
                 result = client.attach(name.clone(), term_size, input_rx, output_tx) => {
                     result.map_err(|e| Box::new(e) as Box<dyn Error + Send + Sync>)
@@ -67,8 +76,9 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
 
             drop(guard);
             attach::restore_terminal().await?;
-
-            println!("\nRun 'initctl attach {}' to reattach.", name);
+            if reattachable {
+                println!("\nRun 'initctl attach {}' to reattach.", name);
+            }
 
             result?;
         }

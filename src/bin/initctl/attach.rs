@@ -48,13 +48,17 @@ pub(crate) async fn watch_sigwinch(
     Ok(())
 }
 
+pub(crate) enum AttachOutcome {
+    Detach,
+    Closed,
+    Error,
+}
+
 pub(crate) async fn drive_terminal_io(
     stdin: StdinFd,
     input_tx: Sender<RequestFrame>,
     mut output_rx: Receiver<ResponseFrame>,
-) -> std::io::Result<()> {
-    // TODO: replace this with AsyncFd
-    // let mut stdin = tokio::io::stdin();
+) -> std::io::Result<AttachOutcome> {
     let mut stdout = tokio::io::stdout();
 
     let stdin = async {
@@ -64,23 +68,22 @@ pub(crate) async fn drive_terminal_io(
             let n = stdin.read(&mut buf).await?;
             if n == 0 {
                 let _ = input_tx.send(RequestFrame::Detach).await;
-                break;
+                return Ok(AttachOutcome::Detach);
             }
 
             // Ctrl-]
             if buf[..n] == [0x1d] {
                 let _ = input_tx.send(RequestFrame::Detach).await;
-                continue;
+                return Ok(AttachOutcome::Detach);
             }
             if input_tx
                 .send(RequestFrame::Input(Bytes::copy_from_slice(&buf[..n])))
                 .await
                 .is_err()
             {
-                break;
+                return Ok(AttachOutcome::Closed);
             }
         }
-        Ok::<_, std::io::Error>(())
     };
     let stdout = async {
         while let Some(frame) = output_rx.recv().await {
@@ -93,28 +96,21 @@ pub(crate) async fn drive_terminal_io(
                 ResponseFrame::Error(e) => {
                     stdout.write_all(e.as_bytes()).await?;
                     stdout.flush().await?;
-                    break;
+                    return Ok(AttachOutcome::Error);
                 }
             }
         }
-
-        Ok::<_, std::io::Error>(())
+        Ok(AttachOutcome::Closed)
     };
 
     tokio::select! {
         result = stdin => {
-            if let Err(e) = result {
-                eprint!("terminal io exited: {e}")
-            }
+            result
         }
         result = stdout => {
-            if let Err(e) = result {
-                eprint!("client io exited: {e}")
-            }
+            result
         }
     }
-
-    Ok(())
 }
 
 pub(crate) struct StdinFd(AsyncFd<RawFd>);

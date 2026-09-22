@@ -18,21 +18,6 @@ enum TerminalEvent {
     Command(Option<TermCommand>),
 }
 
-fn detach_pty(
-    pty: &Pty,
-    attachment: &mut Option<PtyAttachment>,
-    pending: &mut Vec<u8>,
-    offset: &mut usize,
-) {
-    if let Err(e) = pty.resize(TermSize::default()) {
-        error!(%e, "failed to resize terminal on detach");
-    }
-
-    *attachment = None;
-    pending.clear();
-    *offset = 0;
-}
-
 #[derive(Debug)]
 pub struct Terminal {
     pty: Pty,
@@ -118,7 +103,10 @@ impl Terminal {
                     }
                 },
                 TerminalEvent::Read(result) => match result {
-                    Ok(0) => return Ok(()),
+                    Ok(0) => {
+                        close_pty(&mut attachment, &mut pending, &mut offset);
+                        return Ok(());
+                    }
                     Ok(n) => {
                         let disconnect = if let Some(active) = attachment.as_ref() {
                             let frame = ServerFrame::Output(Bytes::copy_from_slice(&output[..n]));
@@ -131,16 +119,19 @@ impl Terminal {
                         }
                     }
                     Err(Error::Io(e)) if e.raw_os_error() == Some(libc::EIO) => {
+                        close_pty(&mut attachment, &mut pending, &mut offset);
                         return Ok(());
                     }
                     Err(e) => {
                         error!(%e, "failed to read pty");
+                        close_pty(&mut attachment, &mut pending, &mut offset);
                         return Err(e);
                     }
                 },
                 TerminalEvent::Write(result) => match result {
                     Ok(n) => {
                         if n == 0 {
+                            close_pty(&mut attachment, &mut pending, &mut offset);
                             return Err(Error::Io(std::io::ErrorKind::WriteZero.into()));
                         }
                         offset += n;
@@ -151,6 +142,7 @@ impl Terminal {
                     }
                     Err(e) => {
                         error!(%e, "failed to write pty");
+                        close_pty(&mut attachment, &mut pending, &mut offset);
                         return Err(e);
                     }
                 },
@@ -184,6 +176,32 @@ impl Terminal {
         }
         Ok(())
     }
+}
+
+fn detach_pty(
+    pty: &Pty,
+    attachment: &mut Option<PtyAttachment>,
+    pending: &mut Vec<u8>,
+    offset: &mut usize,
+) {
+    if let Err(e) = pty.resize(TermSize::default()) {
+        error!(%e, "failed to resize terminal on detach");
+    }
+    clear_pty(attachment, pending, offset);
+}
+
+fn clear_pty(attachment: &mut Option<PtyAttachment>, pending: &mut Vec<u8>, offset: &mut usize) {
+    *attachment = None;
+    pending.clear();
+    *offset = 0;
+}
+
+fn close_pty(attachment: &mut Option<PtyAttachment>, pending: &mut Vec<u8>, offset: &mut usize) {
+    if let Some(attach) = attachment.take() {
+        let _ = attach.server_tx.try_send(ServerFrame::Closed);
+    }
+
+    clear_pty(attachment, pending, offset);
 }
 
 #[derive(Clone, Debug)]
