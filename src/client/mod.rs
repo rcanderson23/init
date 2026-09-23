@@ -96,6 +96,24 @@ impl Client {
         Ok(serde_json::from_slice(&body)?)
     }
 
+    /// Delete a service
+    pub async fn delete_service(&self, name: ServiceName) -> Result<(), Error> {
+        let request = Request::delete(format!("http://localhost/service/{name}"))
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
+            .body(Full::new(Bytes::default()))?;
+        let response = self.inner.request(request).await?;
+        let status = response.status();
+        let body = response.into_body().collect().await?.to_bytes();
+        if !status.is_success() {
+            return Err(Error::Api {
+                status,
+                body: String::from_utf8_lossy(&body).into_owned(),
+            });
+        }
+        Ok(serde_json::from_slice(&body)?)
+    }
+
     /// Attach to a service's PTY
     pub async fn attach(
         &self,

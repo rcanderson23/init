@@ -42,4 +42,8 @@ pub enum Command {
         #[arg(long)]
         name: ServiceName,
     },
+    Delete {
+        #[arg()]
+        name: ServiceName,
+    },
 }

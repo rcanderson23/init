@@ -5,7 +5,7 @@ use axum::{
     body::Body,
     extract::{Path as AxumPath, Query, Request, State as AxumState},
     response::Response,
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use hyper::{StatusCode, header};
 use hyper_util::rt::TokioIo;
@@ -52,6 +52,7 @@ pub async fn serve(
         .route("/service/{name}/status", get(get_service))
         .route("/service/{name}/stop", post(stop_service))
         .route("/service/{name}/attach", post(attach_service))
+        .route("/service/{name}", delete(delete_service))
         .with_state(state::State { manager_handle });
     info!("listening on {}", socket_path.as_ref().display());
     axum::serve(listener, router).await.unwrap();
@@ -108,6 +109,24 @@ async fn stop_service(
     };
 
     Ok(Json(status))
+}
+
+async fn delete_service(
+    AxumPath(name): AxumPath<ServiceName>,
+    AxumState(state): AxumState<state::State>,
+) -> Result<Json<()>, ApiError> {
+    info!("deleting service {name}");
+
+    let Some(resp) = state
+        .manager_handle
+        .delete(name.clone())
+        .await
+        .map_err(|_| error::ApiError::Internal)?
+    else {
+        return Err(ApiError::NotFound(name));
+    };
+
+    Ok(Json(resp))
 }
 
 async fn attach_service(

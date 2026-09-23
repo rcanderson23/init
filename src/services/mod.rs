@@ -29,4 +29,8 @@ pub(crate) enum ManagerCommands {
         term_size: TermSize,
         reply: tokio::sync::oneshot::Sender<Result<ServerAttachment, Error>>,
     },
+    Delete {
+        name: ServiceName,
+        reply: tokio::sync::oneshot::Sender<Result<Option<()>, Error>>,
+    },
 }

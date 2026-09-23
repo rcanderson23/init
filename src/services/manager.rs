@@ -128,6 +128,7 @@ impl Manager {
                         spec: service.spec,
                         runtime_state,
                         term_handle,
+                        deletion_pending: false,
                     },
                 );
                 Ok(status)
@@ -234,6 +235,27 @@ impl Manager {
         }
     }
 
+    fn delete_service(&mut self, name: &ServiceName) -> Result<Option<()>> {
+        let Some(service) = self.services.get_mut(name) else {
+            return Ok(None);
+        };
+
+        match service.runtime_state {
+            RuntimeState::Running { .. } => {
+                service.deletion_pending = true;
+                let _ = self.stop_service(name);
+            }
+            RuntimeState::Terminating { .. } => {
+                service.deletion_pending = true;
+            }
+            RuntimeState::Terminated { .. } => {
+                self.services.remove(name);
+            }
+        }
+
+        Ok(Some(()))
+    }
+
     fn handle_command(&mut self, event: ManagerCommands) -> Result<()> {
         match event {
             ManagerCommands::Start { service, reply } => {
@@ -291,6 +313,12 @@ impl Manager {
                     }
                 });
             }
+            ManagerCommands::Delete { name, reply } => {
+                let result = self.delete_service(&name);
+                if reply.send(result).is_err() {
+                    debug!("failed to send stop reply, requester dropped reply receiver");
+                }
+            }
         }
         Ok(())
     }
@@ -325,7 +353,8 @@ impl Manager {
                         _ => continue,
                     };
 
-                    for service in self.services.values_mut() {
+                    let mut terminating_name = None;
+                    for (name, service) in self.services.iter_mut() {
                         let service_pid = match &service.runtime_state {
                             RuntimeState::Running { pid, .. } => *pid,
                             RuntimeState::Terminating { pid, .. } => *pid,
@@ -338,8 +367,15 @@ impl Manager {
                                 "found matching service setting termination {} {:?}",
                                 service.metadata.name, service.runtime_state
                             );
+                            if service.deletion_pending {
+                                terminating_name = Some(name.clone());
+                            }
                             break;
                         }
+                    }
+                    if let Some(name) = terminating_name {
+                        self.services.remove(&name);
+                        info!(%name, "service deleted");
                     }
                 }
             }
@@ -364,6 +400,7 @@ struct ManagedService {
     spec: ServiceSpec,
     runtime_state: RuntimeState,
     term_handle: Option<TermHandle>,
+    deletion_pending: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -419,6 +456,7 @@ impl ManagerHandle {
 
         rx.await?
     }
+
     pub async fn get(&self, name: ServiceName) -> Result<Option<ServiceStatus>> {
         let (tx, rx) = tokio::sync::oneshot::channel();
 
@@ -428,11 +466,22 @@ impl ManagerHandle {
 
         rx.await?
     }
+
     pub async fn stop(&self, name: ServiceName) -> Result<Option<ServiceStatus>> {
         let (tx, rx) = tokio::sync::oneshot::channel();
 
         self.events_tx
             .send(ManagerCommands::Stop { name, reply: tx })
+            .await?;
+
+        rx.await?
+    }
+
+    pub async fn delete(&self, name: ServiceName) -> Result<Option<()>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+
+        self.events_tx
+            .send(ManagerCommands::Delete { name, reply: tx })
             .await?;
 
         rx.await?

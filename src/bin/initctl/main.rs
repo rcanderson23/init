@@ -44,6 +44,9 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             let resp = client.stop_service(name).await?;
             println!("{:?}", resp);
         }
+        cli::Command::Delete { name } => {
+            client.delete_service(name).await?;
+        }
         cli::Command::Attach { name } => {
             let stdin = attach::StdinFd::new()?;
             let stdin_fd = stdin.as_raw_fd();
