@@ -269,6 +269,11 @@ impl Manager {
                     return Ok(());
                 };
 
+                if matches!(service.runtime_state, RuntimeState::Terminated { .. }) {
+                    let _ = reply.send(Err(Error::ServiceTerminated));
+                    return Ok(());
+                }
+
                 let Some(term_handle) = service.term_handle.clone() else {
                     let _ = reply.send(Err(Error::NoPty));
                     return Ok(());

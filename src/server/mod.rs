@@ -2,8 +2,9 @@ use std::{io::ErrorKind, path::Path};
 
 use axum::{
     Json, Router,
+    body::Body,
     extract::{Path as AxumPath, Query, Request, State as AxumState},
-    response::IntoResponse,
+    response::Response,
     routing::{get, post},
 };
 use hyper::{StatusCode, header};
@@ -114,28 +115,35 @@ async fn attach_service(
     Query(term_size): Query<TermSize>,
     AxumState(state): AxumState<state::State>,
     mut request: Request,
-) -> impl IntoResponse {
-    let Ok(attachment) = state.manager_handle.attach(name.clone(), term_size).await else {
-        return ApiError::NotFound(name).into_response();
-    };
-
+) -> Result<Response<Body>, ApiError> {
+    let attachment = state
+        .manager_handle
+        .attach(name.clone(), term_size)
+        .await
+        .map_err(|e| match e {
+            crate::error::Error::ServiceTerminated => ApiError::ServiceNotRunning,
+            crate::error::Error::ActiveAttachment => ApiError::ActiveAttachment,
+            crate::error::Error::ServiceNotFound => ApiError::NotFound(name.clone()),
+            crate::error::Error::NoPty => ApiError::NoPty,
+            _ => ApiError::Internal,
+        })?;
     let upgraded = hyper::upgrade::on(&mut request);
     tokio::spawn(async move {
         match upgraded.await {
             Ok(upgraded) => {
                 info!(%name, "client connected to pty");
-                drive_pty_attachment(TokioIo::new(upgraded), attachment).await
+                drive_pty_attachment(TokioIo::new(upgraded), attachment).await;
             }
             Err(e) => error!(%e, "failed to upgrade attach connection"),
         }
     });
 
-    axum::response::Response::builder()
+    Ok(axum::response::Response::builder()
         .status(StatusCode::SWITCHING_PROTOCOLS)
         .header(header::CONNECTION, header::UPGRADE)
         .header(header::UPGRADE, "init-pty")
         .body(axum::body::Body::empty())
-        .unwrap()
+        .unwrap())
 }
 
 // TODO: refactor to return a result which should allow for better/cleaner observability
