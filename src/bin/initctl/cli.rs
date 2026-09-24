@@ -4,8 +4,10 @@ use clap::{Parser, Subcommand};
 use init::api::service::ServiceName;
 
 #[derive(Parser)]
+#[command(about = "Utility for interacting with init API")]
 pub struct Cli {
-    #[arg(long, value_name = "PATH", default_value = "/run/init")]
+    #[arg(long, global = true, value_name = "PATH", default_value = "/run/init")]
+    /// Path to the init socket
     pub socket_path: PathBuf,
 
     #[command(subcommand)]
@@ -14,11 +16,12 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Start a service.
     Start {
-        #[arg(long)]
+        #[arg(value_name = "NAME")]
         name: ServiceName,
 
-        #[arg(trailing_var_arg = true, index = 1, required = true, num_args = 1.., value_hint = clap::ValueHint::CommandWithArguments)]
+        #[arg(trailing_var_arg = true, index = 2, required = true, num_args = 1.., value_hint = clap::ValueHint::CommandWithArguments)]
         command: Vec<String>,
 
         #[arg(long)]
@@ -30,20 +33,28 @@ pub enum Command {
         #[arg(long)]
         pty: bool,
     },
+
+    /// Show a service's status
     Get {
-        #[arg(long)]
+        #[arg(value_name = "NAME")]
         name: ServiceName,
     },
+
+    /// Stop a service.
     Stop {
-        #[arg(long)]
+        #[arg(value_name = "NAME")]
         name: ServiceName,
     },
+
+    /// Attach to a service's PTY.
     Attach {
-        #[arg(long)]
+        #[arg(value_name = "NAME")]
         name: ServiceName,
     },
+
+    /// Delete a service.
     Delete {
-        #[arg()]
+        #[arg(value_name = "NAME")]
         name: ServiceName,
     },
 }
