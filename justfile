@@ -1,4 +1,4 @@
-name := "reaper"
+name := "init"
 
 default:
   @just --list
