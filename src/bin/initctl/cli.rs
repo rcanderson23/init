@@ -6,7 +6,13 @@ use init::api::service::ServiceName;
 #[derive(Parser)]
 #[command(about = "Utility for interacting with init API")]
 pub struct Cli {
-    #[arg(long, global = true, value_name = "PATH", default_value = "/run/init")]
+    #[arg(
+        long,
+        global = true,
+        env = "INIT_SOCKET_PATH",
+        value_name = "PATH",
+        default_value = "/run/init"
+    )]
     /// Path to the init socket
     pub socket_path: PathBuf,
 
