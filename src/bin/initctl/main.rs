@@ -83,7 +83,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                 println!("\nRun 'initctl attach {}' to reattach.", name);
             }
 
-            result?;
+            result?
         }
     }
     Ok(())

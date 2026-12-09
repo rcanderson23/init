@@ -71,8 +71,8 @@ pub(crate) async fn drive_terminal_io(
                 return Ok(AttachOutcome::Detach);
             }
 
-            // Ctrl-]
-            if buf[..n] == [0x1d] {
+            // Ctrl-] || Ctrl-Z
+            if buf[..n] == [0x1d] || buf[..n] == [0x1a] {
                 let _ = input_tx.send(RequestFrame::Detach).await;
                 return Ok(AttachOutcome::Detach);
             }

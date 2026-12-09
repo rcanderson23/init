@@ -16,7 +16,7 @@ just ctl start --pty codex -- codex
 just ctl attach codex
 ```
 
-Press **Ctrl+]** to detach while Codex keeps running. Run the `attach` command again
+Press **Ctrl+]** or **Ctrl+Z** to detach while Codex keeps running. Run the `attach` command again
 to reconnect.
 
 Check status, stop the service, and remove it when finished:
